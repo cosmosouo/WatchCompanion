@@ -65,12 +65,12 @@ final class Transfers {
             if(md!=null && !hash.equals(Catalog.hex(md.digest()))) throw new IOException("文件摘要不匹配，请重新检查更新");
             if(!tmp.renameTo(apk)) throw new IOException("无法保存安装包");
             PackageInfo info=apps.verify(apk,expected,release);
+            progress.bytes(done,total);
             File previous=pending();
             recorded=apps.prefs.edit().putString("ready.file",apk.getName()).putString("ready.id",info.packageName)
                     .putString("ready.version",info.versionName).putLong("ready.code",info.getLongVersionCode()).commit();
             if(!recorded) throw new IOException("安装包状态保存失败，请重试");
             if(previous!=null && !previous.equals(apk)) previous.delete();
-            progress.bytes(done,total);
         } finally { tmp.delete(); if(!recorded) apk.delete(); }
     }
 }

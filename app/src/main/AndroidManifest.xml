@@ -19,7 +19,7 @@
         <intent><action android:name="android.service.notification.NotificationListenerService" /></intent>
     </queries>
     <application android:label="手表配对助手" android:icon="@drawable/watch_icon" android:theme="@style/AppTheme" android:allowBackup="false" android:usesCleartextTraffic="false" android:supportsRtl="true">
-        <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize">
+        <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode|fontScale">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
         </activity>
         <provider android:name=".ApkProvider" android:authorities="cn.watchcompanion.toolbox.files" android:exported="false" android:grantUriPermissions="true" />
