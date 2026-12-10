@@ -1,0 +1,18 @@
+plugins { id 'com.android.application' version '8.7.3' }
+
+android {
+    namespace 'cn.watchcompanion.toolbox'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'cn.watchcompanion.toolbox'
+        minSdk 28
+        targetSdk 34
+        versionCode 1
+        versionName '1.0.0'
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+}
+dependencies {
+    implementation 'dev.rikka.shizuku:api:13.1.5'
+    implementation 'dev.rikka.shizuku:provider:13.1.5'
+}
