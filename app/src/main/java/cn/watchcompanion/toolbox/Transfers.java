@@ -18,7 +18,7 @@ final class Transfers {
     }
     void discard() {
         File file=pending();
-        if(apps.prefs.edit().remove("ready.file").remove("ready.id").remove("ready.version").remove("ready.code").commit() && file!=null) file.delete();
+        if(apps.prefs.edit().remove("ready.file").remove("ready.id").remove("ready.version").remove("ready.code").remove("ready.source").commit() && file!=null) file.delete();
     }
     void tidy() {
         File ready=pending();
@@ -29,20 +29,28 @@ final class Transfers {
         File[] files=ApkProvider.directory(apps.context).listFiles();
         if(files!=null) for(File f:files) if(!f.equals(ready) && f.lastModified()<System.currentTimeMillis()-172800000L) f.delete();
     }
-    void download(String id,Catalog.Release release,Progress progress) throws Exception {
-        HttpsURLConnection http=Catalog.open(release.url);
-        try(InputStream in=http.getInputStream()) {
-            long total=release.size>0?release.size:http.getContentLengthLong();
-            stage(in,total,id,release,progress);
+    void download(String id,Catalog.Release release,String source,Progress progress) throws Exception {
+        progress.bytes(0,-1);
+        Catalog.Release file = release.download();
+        progress.bytes(0,file.size);
+        HttpsURLConnection http=Catalog.open(file.url);
+        try {
+            String type = http.getContentType();
+            if (type != null && (type.startsWith("text/html") || type.startsWith("application/xhtml")))
+                throw new IOException("来源返回了网页，请从应用详情打开商店或切换更新源");
+            try (InputStream in = http.getInputStream()) {
+                long total=file.size>0?file.size:http.getContentLengthLong();
+                stage(in,total,id,file,source,progress);
+            }
         } finally { http.disconnect(); }
     }
     void importFile(Uri uri,String id,Progress progress) throws Exception {
         try(InputStream in=apps.context.getContentResolver().openInputStream(uri)) {
             if(in==null) throw new IOException("文件无法读取，请重新选择");
-            stage(in,-1,id,null,progress);
+            stage(in,-1,id,null,"本地文件",progress);
         }
     }
-    private void stage(InputStream in,long total,String expected,Catalog.Release release,Progress progress) throws Exception {
+    private void stage(InputStream in,long total,String expected,Catalog.Release release,String source,Progress progress) throws Exception {
         File dir=ApkProvider.directory(apps.context);
         if(!dir.isDirectory() && !dir.mkdirs()) throw new IOException("无法创建安装包目录");
         if(total>0 && dir.getUsableSpace()<total+8L*1024*1024) throw new IOException("手机剩余空间不足");
@@ -68,7 +76,7 @@ final class Transfers {
             progress.bytes(done,total);
             File previous=pending();
             recorded=apps.prefs.edit().putString("ready.file",apk.getName()).putString("ready.id",info.packageName)
-                    .putString("ready.version",info.versionName).putLong("ready.code",info.getLongVersionCode()).commit();
+                    .putString("ready.version",info.versionName).putLong("ready.code",info.getLongVersionCode()).putString("ready.source",source).commit();
             if(!recorded) throw new IOException("安装包状态保存失败，请重试");
             if(previous!=null && !previous.equals(apk)) previous.delete();
         } finally { tmp.delete(); if(!recorded) apk.delete(); }

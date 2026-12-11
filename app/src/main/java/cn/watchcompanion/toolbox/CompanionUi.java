@@ -154,14 +154,14 @@ final class CompanionUi {
         View bar = new View(context); bar.setBackgroundColor(border);
         parent.addView(bar, new LinearLayout.LayoutParams(MATCH, Math.max(1, dp(.65f))));
     }
-    void linkRow(LinearLayout box, int res, String title, String detail, Runnable action) {
+    View linkRow(LinearLayout box, int res, String title, String detail, Runnable action) {
         LinearLayout item = row(); pad(item, 12, 9); item.setMinimumHeight(dp(55));
         if (res != 0) { item.addView(icon(res, 20, accent), dp(20), dp(20)); gap(item, 12); }
         LinearLayout labels = column(); weight(item, labels);
         labels.addView(type(title, 15, ink, 550));
         if (!detail.isEmpty()) { gap(labels, 3); labels.addView(type(detail, 13, muted, 400)); }
         gap(item, 8); item.addView(icon(R.drawable.ic_arrow, 15, muted), dp(15), dp(15));
-        tappable(item, Color.TRANSPARENT, 12, action); box.addView(item);
+        tappable(item, Color.TRANSPARENT, 12, action); box.addView(item); return item;
     }
     void keyValue(LinearLayout list, String key, String value) {
         LinearLayout item = column(); pad(item, 0, 7);

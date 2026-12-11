@@ -4,6 +4,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.*;
 import java.net.*;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.regex.*;
 import javax.net.ssl.HttpsURLConnection;
@@ -36,13 +37,48 @@ final class Catalog {
         if(OS.equals(id)) return OS_CERT;
         return "";
     }
-    static String page(String id) { return "https://sj.qq.com/appdetail/"+id; }
+    enum Store {
+        GALAXY("galaxy", "三星 Galaxy Store", "https://apps.galaxyappstore.com/detail/"),
+        TENCENT("tencent", "腾讯应用宝", "https://sj.qq.com/appdetail/"),
+        PLAY("play", "Google Play", "https://play.google.com/store/apps/details?id=");
+
+        final String key, label;
+        private final String pagePrefix;
+        Store(String key, String label, String pagePrefix) {
+            this.key = key; this.label = label; this.pagePrefix = pagePrefix;
+        }
+        String page(String id) { return pagePrefix + id; }
+        static Store saved(String key) {
+            for (Store store : values()) if (store.key.equals(key)) return store;
+            return GALAXY;
+        }
+    }
+
+    interface PackageRequest { Release resolve() throws Exception; }
 
     static final class Release {
         final String name, url, hash;
         final long size, code;
+        final boolean useStore;
+        private final PackageRequest request;
         Release(String name, String url, String hash, long size, long code) {
+            this(name, url, hash, size, code, false, null);
+        }
+        private Release(String name, String url, String hash, long size, long code, boolean useStore, PackageRequest request) {
             this.name=name; this.url=url; this.hash=hash; this.size=size; this.code=code;
+            this.useStore=useStore; this.request=request;
+        }
+        static Release listing(String name, long code) { return new Release(name, "", "", -1, code, true, null); }
+        static Release onDownload(String name, long code, long size, PackageRequest request) {
+            return new Release(name, "", "", size, code, false, request);
+        }
+        Release download() throws Exception {
+            if (useStore) throw new IOException("请前往所选商店安装适配版本");
+            if (request == null) return this;
+            Release file = request.resolve();
+            if ((!name.isEmpty() && !name.equals(file.name)) || (code > 0 && code != file.code))
+                throw new IOException("商店版本已变化，请重新检查");
+            return file;
         }
     }
     static Release parseStore(String html, String id) throws Exception {
@@ -61,7 +97,7 @@ final class Catalog {
                 String digest=item.optString("md_5").toUpperCase(Locale.ROOT);
                 String version=item.optString("version_name");
                 if(!digest.matches("[A-F0-9]{32}") || version.isEmpty()) continue;
-                return new Release(version,"https://imtt.dd.qq.com/16891/apk/"+digest+".apk",digest,item.optLong("apk_size",-1),-1);
+                return new Release(version,"https://imtt.dd.qq.com/16891/apk/"+digest+".apk",digest,item.optLong("apk_size",-1),item.optLong("version_code",-1));
             }
         }
         throw new IOException("此来源未列出该应用的安装包");
@@ -92,6 +128,24 @@ final class Catalog {
     }
     static String text(String url, int limit) throws IOException {
         HttpsURLConnection http=open(url);
+        try { return read(http, limit); } finally { http.disconnect(); }
+    }
+    static String post(String endpoint, String type, String body, int limit) throws IOException {
+        HttpsURLConnection http = (HttpsURLConnection) https(endpoint).openConnection();
+        http.setInstanceFollowRedirects(false); http.setConnectTimeout(10000); http.setReadTimeout(20000);
+        try {
+            http.setRequestMethod("POST"); http.setDoOutput(true);
+            http.setRequestProperty("Content-Type", type + "; charset=UTF-8");
+            http.setRequestProperty("User-Agent", "WatchCompanion/1.2 (Android)");
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            http.setFixedLengthStreamingMode(bytes.length);
+            try (OutputStream out = http.getOutputStream()) { out.write(bytes); }
+            int status = http.getResponseCode();
+            if (status != 200) throw new IOException("来源返回 HTTP " + status);
+            return read(http, limit);
+        } finally { http.disconnect(); }
+    }
+    private static String read(HttpsURLConnection http, int limit) throws IOException {
         try(InputStream in=http.getInputStream(); ByteArrayOutputStream out=new ByteArrayOutputStream()) {
             byte[] buf=new byte[16384]; int count;
             while((count=in.read(buf))!=-1) {
@@ -99,11 +153,19 @@ final class Catalog {
                 out.write(buf,0,count);
             }
             return out.toString("UTF-8");
-        } finally { http.disconnect(); }
+        }
     }
-    static Release check(String id, String source) throws Exception {
-        if(CORE.contains(id)) return parseStore(text(page(id),3*1024*1024),id);
-        if(!plugin(id) || source.isEmpty()) throw new IOException("插件可通过穿戴向导、文件或指定来源更新");
+    static Release check(String id, String source, Store store, long installedCode) throws Exception {
+        if (!managed(id)) throw new IOException("不支持的应用包名");
+        if (plugin(id) && !source.isEmpty()) return custom(id, source);
+        switch (store) {
+            case GALAXY: return GalaxyStore.lookup(id, installedCode);
+            case TENCENT: return TencentStore.lookup(id);
+            case PLAY: return StoreListing.lookup(store, id);
+            default: throw new AssertionError(store);
+        }
+    }
+    private static Release custom(String id, String source) throws Exception {
         URL url=https(source);
         if(!url.getPath().toLowerCase(Locale.ROOT).endsWith(".json")) return new Release("",source,"",-1,-1);
         JSONObject item=new JSONObject(text(source,65536));

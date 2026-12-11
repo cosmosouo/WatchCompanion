@@ -64,6 +64,15 @@ public final class MainActivity extends Activity {
         catch (RuntimeException e) { message("无法打开", "可在手机设置中搜索这项功能"); }
     }
     private void web(String url) { go(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
+    private void openStore(Catalog.Store store, String id) {
+        if (store == Catalog.Store.PLAY) {
+            Intent play = new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + id)).setPackage("com.android.vending");
+            try { startActivity(play); return; }
+            catch (ActivityNotFoundException | SecurityException unavailable) { /* Use the official web listing. */ }
+        }
+        try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(store.page(id)))); }
+        catch (ActivityNotFoundException | SecurityException unavailable) { message("无法打开商店", "请启用浏览器后重试，或在应用更新页切换更新源。"); }
+    }
     private void details(String id) { go(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + id))); }
     private void openWear() {
         Intent launch = apps.pm.getLaunchIntentForPackage(Catalog.WEAR);
@@ -115,6 +124,28 @@ public final class MainActivity extends Activity {
             sheet.body.addView(choice);
         }
         showSheet(sheet, this::appearanceSheet);
+    }
+    private Catalog.Store selectedStore() { return Catalog.Store.saved(apps.prefs.getString("catalog.store", "")); }
+    private String pluginSource(String id) { return Catalog.plugin(id) ? apps.prefs.getString("source." + id, "") : ""; }
+    private String sourceLabel(String id) { return pluginSource(id).isEmpty() ? selectedStore().label : "插件自选源"; }
+    private void storeSheet() {
+        if (!free()) return;
+        CompanionUi.Sheet sheet = u.new Sheet("更新源");
+        Catalog.Store selected = selectedStore();
+        for (Catalog.Store store : Catalog.Store.values()) {
+            RadioButton choice = new RadioButton(u.context);
+            choice.setText(store == Catalog.Store.GALAXY ? store.label + "（国区，默认）" : store.label);
+            choice.setTextSize(16); choice.setTextColor(u.ink); choice.setMinimumHeight(u.dp(48));
+            choice.setChecked(store == selected);
+            choice.setOnClickListener(v -> {
+                sheet.dialog.dismiss();
+                if (store == selected || !free()) return;
+                apps.prefs.edit().putString("catalog.store", store.key).apply();
+                releases.clear(); issues.clear(); render();
+            });
+            sheet.body.addView(choice);
+        }
+        showSheet(sheet, this::storeSheet);
     }
     private void render() {
         if (isDestroyed() || apps == null) return;
@@ -173,7 +204,10 @@ public final class MainActivity extends Activity {
         boolean[] installed = new boolean[Catalog.CORE.size()]; int count = 0;
         for (int i = 0; i < installed.length; i++) { installed[i] = apps.installed(Catalog.CORE.get(i)) != null; if (installed[i]) count++; }
         u.gap(page, 5);
-        String checked = apps.prefs.getLong("checked", 0) == 0 ? "尚未检查版本" : "上次检查  " + since("checked");
+        Catalog.Store store = selectedStore();
+        String checkedKey = "checked." + store.key;
+        if (store == Catalog.Store.TENCENT && !apps.prefs.contains(checkedKey)) checkedKey = "checked";
+        String checked = apps.prefs.getLong(checkedKey, 0) == 0 ? "尚未检查版本" : "上次检查  " + since(checkedKey);
         page.addView(u.type(checked, 13, u.muted, 450)); u.gap(page, 15);
         LinearLayout hero = u.panel(u.hero, u.heroLine, 17, 16); page.addView(hero);
         LinearLayout heroRow = u.row(); hero.addView(heroRow);
@@ -186,6 +220,9 @@ public final class MainActivity extends Activity {
         Button all = u.button("检查全部更新", R.drawable.ic_update, true, () -> checkVersions(apps.ids())); availability(all, !busy);
         reading.addView(all, new LinearLayout.LayoutParams(CompanionUi.WRAP, CompanionUi.WRAP));
         if (u.wideForArtwork()) { u.gap(heroRow, 7); heroRow.addView(u.new WatchDial(installed), u.dp(103), u.dp(117)); }
+        u.gap(hero, 12); u.rule(hero);
+        View sourceRow = u.linkRow(hero, R.drawable.ic_layers, "更新源", store.label, this::storeSheet);
+        availability(sourceRow, !busy && !waitingAuth);
         if (transfers.pending() != null) drawPending();
         u.section(page, "应用版本");
         LinearLayout versions = u.panel(u.surface, u.border, 4, 3); page.addView(versions);
@@ -202,7 +239,9 @@ public final class MainActivity extends Activity {
         String id = apps.prefs.getString("ready.id", "");
         LinearLayout ready = u.panel(u.goodSoft, 0, 13, 12); page.addView(ready);
         ready.addView(u.type("待安装 · " + apps.title(id), 16, u.ink, 600)); u.gap(ready, 3);
-        ready.addView(u.mono(apps.prefs.getString("ready.version", ""), 13, u.muted)); u.gap(ready, 9);
+        String version = apps.prefs.getString("ready.version", "");
+        String source = apps.prefs.getString("ready.source", "");
+        ready.addView(u.mono(source.isEmpty() ? version : version + " · " + source, 13, u.muted)); u.gap(ready, 9);
         boolean sideBySide = u.wideForArtwork();
         LinearLayout actions = sideBySide ? u.row() : u.column(); ready.addView(actions);
         Button install = u.button("继续安装", R.drawable.ic_check, true, this::installReady);
@@ -227,13 +266,13 @@ public final class MainActivity extends Activity {
         return "型号插件";
     }
     private enum AppAction {
-        IMPORT("导入"), CHECK("检查"), RETRY("重试"), RECHECK("复查"), DOWNLOAD("下载"), VERIFY("下载核对");
+        STORE("去商店"), CHECK("检查"), RETRY("重试"), RECHECK("复查"), DOWNLOAD("下载"), VERIFY("下载核对");
         final String label;
         AppAction(String label) { this.label = label; }
     }
     private AppAction rowAction(String id, PackageInfo local, Catalog.Release release) {
-        if (Catalog.plugin(id) && apps.prefs.getString("source." + id, "").isEmpty()) return AppAction.IMPORT;
         if (release == null) return issues.containsKey(id) ? AppAction.RETRY : AppAction.CHECK;
+        if (release.useStore) return AppAction.STORE;
         if (local == null) return AppAction.DOWNLOAD;
         boolean upToDate = release.code > 0 ? release.code <= local.getLongVersionCode()
                 : !release.name.isEmpty() && release.name.equals(local.versionName);
@@ -241,7 +280,7 @@ public final class MainActivity extends Activity {
     }
     private void appAction(String id, AppAction action, Catalog.Release release) {
         switch (action) {
-            case IMPORT: pick(id); break;
+            case STORE: openStore(selectedStore(), id); break;
             case DOWNLOAD: case VERIFY: download(id, release); break;
             default: checkVersions(Collections.singletonList(id));
         }
@@ -264,8 +303,12 @@ public final class MainActivity extends Activity {
         String subtitle = local == null ? "未安装 · " + purpose(id) : "本机 " + installedVersion(local);
         label.addView(u.type(subtitle, 13, u.muted, 400));
         if (issues.containsKey(id)) { u.gap(label, 3); label.addView(u.type("检查失败，点此查看", 12, u.warning, 500)); }
-        else if (release != null && !release.name.isEmpty() && (local == null || !release.name.equals(local.versionName))) {
-            u.gap(label, 3); label.addView(u.mono("来源 " + release.name, 12, u.accent));
+        else if (release != null && release.useStore && release.name.isEmpty() && release.code <= 0) {
+            u.gap(label, 3); label.addView(u.type("已收录，适配版本以商店为准", 12, u.muted, 400));
+        } else if (release != null && (!release.name.isEmpty() || release.code > 0)
+                && (local == null || !release.name.equals(local.versionName) || release.code > local.getLongVersionCode())) {
+            String version = release.name.isEmpty() || (local != null && release.name.equals(local.versionName)) ? "版本号 " + release.code : release.name;
+            u.gap(label, 3); label.addView(u.mono("来源 " + version, 12, u.accent));
         }
         detail.setContentDescription(name + "，" + subtitle + "，查看详情和更多操作");
         u.tappable(detail, android.graphics.Color.TRANSPARENT, 11, () -> appSheet(id));
@@ -276,15 +319,24 @@ public final class MainActivity extends Activity {
     private void appSheet(String id) {
         CompanionUi.Sheet sheet = u.new Sheet(apps.title(id));
         PackageInfo local = apps.installed(id); Catalog.Release release = releases.get(id);
+        Catalog.Store store = selectedStore();
         u.keyValue(sheet.body, "本机版本", local == null ? "未安装" : installedVersion(local));
-        u.keyValue(sheet.body, Catalog.plugin(id) ? "自选来源版本" : "应用宝版本", release == null ? "尚未取得" : release.name.isEmpty() ? "下载后核对" : release.name);
+        u.keyValue(sheet.body, "更新源", sourceLabel(id));
+        String version = "尚未取得";
+        if (release != null) {
+            if (release.code > 0) version = release.name.isEmpty() ? "版本号 " + release.code : release.name + "（" + release.code + "）";
+            else if (!release.name.isEmpty()) version = release.name;
+            else version = release.useStore ? "已收录，适配版本以商店为准" : "下载后核对";
+        }
+        u.keyValue(sheet.body, "来源版本", version);
         u.keyValue(sheet.body, "包名", id);
         if (issues.containsKey(id)) sheet.body.addView(u.type(issues.get(id), 13, u.warning, 500));
         if (release != null && release.size > 0) u.keyValue(sheet.body, "安装包大小", Math.round(release.size / 1048576.0) + " MB");
         u.gap(sheet.body, 8); u.rule(sheet.body); u.gap(sheet.body, 4);
-        if (Catalog.CORE.contains(id)) sheet.action(R.drawable.ic_layers, "打开版本页", "腾讯应用宝", () -> web(Catalog.page(id)));
-        if (Catalog.WEAR.equals(id)) sheet.action(R.drawable.ic_watch, "三星官方下载", "", () -> web("https://apps.samsung.cn/gear"));
-        if (Catalog.plugin(id)) sheet.action(R.drawable.ic_update, "设置插件更新源", apps.prefs.getString("source." + id, "").isEmpty() ? "未设置" : "已保存 HTTPS 来源", () -> editSource(id));
+        if (pluginSource(id).isEmpty()) sheet.action(R.drawable.ic_layers, "打开商店详情", store.label, () -> openStore(store, id));
+        if (release != null && release.useStore) sheet.action(R.drawable.ic_update, "重新检查版本", store.label, () -> checkVersions(Collections.singletonList(id)));
+        if (Catalog.WEAR.equals(id)) sheet.action(R.drawable.ic_watch, "三星官方下载", "", () -> web(GalaxyStore.WEAR_PAGE));
+        if (Catalog.plugin(id)) sheet.action(R.drawable.ic_update, "设置插件更新源", pluginSource(id).isEmpty() ? "跟随所选商店" : "已保存 HTTPS 来源", () -> editSource(id));
         sheet.action(R.drawable.ic_file, "从文件选择 APK", "", () -> pick(id));
         if (local != null) sheet.action(R.drawable.ic_sliders, "系统权限与后台设置", "", () -> details(id));
         showSheet(sheet, () -> appSheet(id));
@@ -293,21 +345,36 @@ public final class MainActivity extends Activity {
     private void editSource(String id){
         if(!free())return;EditText input=new EditText(u.context);input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);input.setSingleLine();
         input.setHint("https://…");input.setText(apps.prefs.getString("source."+id,""));LinearLayout fields=u.column();u.pad(fields,20,4);fields.addView(input);
-        AlertDialog d=new AlertDialog.Builder(u.context).setTitle("插件更新源").setMessage("可填固定的最新版 APK 地址，或以 .json 结尾的版本清单地址。安装前会核对包名和已有签名。留空可清除来源。").setView(fields).setNegativeButton("取消",null).setPositiveButton("保存",null).create();
+        AlertDialog d=new AlertDialog.Builder(u.context).setTitle("插件更新源").setMessage("填写固定的最新版 APK 地址，或以 .json 结尾的版本清单地址。留空后，插件跟随应用更新页所选的商店。").setView(fields).setNegativeButton("取消",null).setPositiveButton("保存",null).create();
         d.setOnShowListener(x->d.getButton(-1).setOnClickListener(v->{String value=input.getText().toString().trim();
             try{if(!value.isEmpty())Catalog.https(value);apps.prefs.edit().putString("source."+id,value).apply();releases.remove(id);issues.remove(id);d.dismiss();render();}
             catch(Exception e){input.setError("请输入完整的 HTTPS 地址");}}));d.show();
     }
-    private void checkVersions(List<String> ids){
-        if(!free())return;List<String> targets=new ArrayList<>();for(String id:ids)if(Catalog.CORE.contains(id)||!apps.prefs.getString("source."+id,"").isEmpty())targets.add(id);
-        if(targets.isEmpty())return;begin("正在检查版本…",false);setProgress("检查版本 · 共 "+targets.size()+" 项", 0);final int[] pending={targets.size()}, ok={0};
-        for(String id:targets){String source=apps.prefs.getString("source."+id,"");workers.execute(()->{
-            Catalog.Release result=null;String problem=null;try{result=Catalog.check(id,source);}catch(Exception e){problem=error(e);}
-            final Catalog.Release found=result;final String reason=problem;ui(()->{
-                if(found!=null){releases.put(id,found);issues.remove(id);ok[0]++;}else{releases.remove(id);issues.put(id,"检查失败 · "+reason);}
-                if(--pending[0]==0){apps.prefs.edit().putLong("checked",System.currentTimeMillis()).apply();finishWork();note("已取得 "+ok[0]+" / "+targets.size()+" 项来源信息");}
-                else setProgress("检查版本 · 剩余 "+pending[0]+" 项", 100 * (targets.size() - pending[0]) / targets.size());
-            });});}
+    private void checkVersions(List<String> ids) {
+        if (!free() || ids.isEmpty()) return;
+        Catalog.Store store = selectedStore();
+        boolean includesStore = ids.stream().anyMatch(id -> pluginSource(id).isEmpty());
+        int count = ids.size(); int[] pending = {count}, ok = {0};
+        begin("正在检查版本…", false); setProgress("检查版本 · 共 " + count + " 项", 0);
+        for (String id : ids) {
+            String source = pluginSource(id);
+            PackageInfo local = apps.installed(id);
+            long installedCode = local == null ? -1 : local.getLongVersionCode();
+            workers.execute(() -> {
+                Catalog.Release result = null; String problem = null;
+                try { result = Catalog.check(id, source, store, installedCode); }
+                catch (Exception e) { problem = error(e); }
+                final Catalog.Release found = result; final String reason = problem;
+                ui(() -> {
+                    if (found != null) { releases.put(id, found); issues.remove(id); ok[0]++; }
+                    else { releases.remove(id); issues.put(id, "检查失败 · " + reason); }
+                    if (--pending[0] == 0) {
+                        if (includesStore) apps.prefs.edit().putLong("checked." + store.key, System.currentTimeMillis()).apply();
+                        finishWork(); note("已取得 " + ok[0] + " / " + count + " 项来源信息");
+                    } else setProgress("检查版本 · 剩余 " + pending[0] + " 项", 100 * (count - pending[0]) / count);
+                });
+            });
+        }
     }
     private void pick(String id){if(!free())return;pickId=id;
         Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
@@ -315,6 +382,7 @@ public final class MainActivity extends Activity {
     private void download(String id,Catalog.Release release){if(free())stage(id,release,null);}
     private void stage(String id,Catalog.Release release,Uri uri){
         String description=uri==null?"正在下载":"正在导入";begin(description,true);final AtomicBoolean cancel=cancellation;
+        String source = uri == null ? sourceLabel(id) : "";
         Transfers.Progress report = (done, total) -> {
             if (cancel.get()) throw new CancellationException();
             int percent = total > 0 ? (int) Math.min(100, done * 100L / total) : -1;
@@ -322,7 +390,7 @@ public final class MainActivity extends Activity {
             ui(() -> { if (cancellation == cancel && !cancel.get()) setProgress(label, percent); });
         };
         workers.execute(()->{try{
-            if(uri!=null)transfers.importFile(uri,id,report);else transfers.download(id,release,report);
+            if(uri!=null)transfers.importFile(uri,id,report);else transfers.download(id,release,source,report);
             ui(()->{finishWork();if(hasWindowFocus())launchInstaller();else note("安装包已校验，可点继续系统安装");});
         }catch(CancellationException e){ui(()->{finishWork();note("已取消");});}
         catch(Exception e){ui(()->{finishWork();message("安装包处理结果",error(e));});}});

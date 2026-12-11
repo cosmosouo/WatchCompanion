@@ -54,11 +54,14 @@ final class Apps {
         if(Catalog.plugin(p.packageName) && current.size()==1) prefs.edit().putString("trust."+p.packageName,current.iterator().next()).apply();
     }
     PackageInfo verify(File file, String expected, Catalog.Release release) throws IOException {
-        PackageInfo archive=pm.getPackageArchiveInfo(file.getAbsolutePath(),PackageManager.GET_SIGNING_CERTIFICATES);
+        PackageInfo archive=pm.getPackageArchiveInfo(file.getAbsolutePath(),PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_META_DATA);
         if(archive==null || archive.signingInfo==null) throw new IOException("无法识别签名完整的单个 APK，请选择 .apk 文件");
         String id=archive.packageName;
         if(!Catalog.managed(id) || (expected!=null && !expected.equals(id))) throw new IOException("安装包与选定的配套应用不匹配");
         if(archive.applicationInfo==null || archive.applicationInfo.minSdkVersion>Build.VERSION.SDK_INT) throw new IOException("此版本要求更高的 Android 版本");
+        if ((archive.splitNames != null && archive.splitNames.length > 0) || (archive.applicationInfo.metaData != null
+                && archive.applicationInfo.metaData.getBoolean("com.android.vending.splits.required", false)))
+            throw new IOException("此应用需要分包，请在对应商店安装适配版本");
         PackageInfo old=installed(id);
         Set<String> current=signatures(archive,false), history=signatures(archive,true);
         if(current.isEmpty()) throw new IOException("安装包缺少签名");
