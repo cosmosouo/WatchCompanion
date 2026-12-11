@@ -22,7 +22,7 @@ final class Apps {
         Set<String> plugins=new TreeSet<>();
         // Package visibility is restricted to our manifest queries on Android 11+.
         for(PackageInfo p:pm.getInstalledPackages(0)) if(Catalog.plugin(p.packageName)) plugins.add(p.packageName);
-        List<String> result=new ArrayList<>(Catalog.CORE); result.addAll(plugins); return result;
+        List<String> result=new ArrayList<>(Catalog.REQUIRED); result.addAll(Catalog.OPTIONAL); result.addAll(plugins); return result;
     }
     String title(String id) {
         if(!Catalog.plugin(id)) return Catalog.title(id);
@@ -42,7 +42,7 @@ final class Apps {
     }
     boolean trusted(PackageInfo p) {
         if(p==null) return false;
-        if(Catalog.CORE.contains(p.packageName)) return coreSigned(p);
+        if(Catalog.listed(p.packageName)) return coreSigned(p);
         if(!Catalog.plugin(p.packageName) || p.signingInfo==null || p.signingInfo.hasMultipleSigners()) return false;
         Set<String> history=signatures(p,true);
         if(history.contains(Catalog.WEAR_CERT) || history.contains(prefs.getString("trust."+p.packageName,""))) return true;
@@ -65,7 +65,15 @@ final class Apps {
         PackageInfo old=installed(id);
         Set<String> current=signatures(archive,false), history=signatures(archive,true);
         if(current.isEmpty()) throw new IOException("安装包缺少签名");
-        if(Catalog.CORE.contains(id) && !coreSigned(archive)) throw new IOException("签名与已核对的发布者不符");
+        if (!Catalog.pin(id).isEmpty() && !coreSigned(archive)) throw new IOException("签名与已核对的发布者不符");
+        if (Catalog.listed(id) && Catalog.pin(id).isEmpty()) {
+            String signer = prefs.getString("storeSigner." + id, "");
+            if (archive.signingInfo.hasMultipleSigners() || current.size() != 1 || (!signer.isEmpty() && !history.contains(signer)))
+                throw new IOException("安装包签名与已核对的商店版本不符");
+            if (signer.isEmpty() && old == null && (release == null || !release.storeFileFor(id))
+                    && !history.contains(Catalog.WEAR_CERT) && !history.contains(Catalog.HEALTH_CERT))
+                throw new IOException("首次安装请从所选商店取得此应用，以核对签名。安装后可导入同签名的更新。");
+        }
         if(old!=null) {
             Set<String> installed=signatures(old,false);
             boolean same=!installed.isEmpty() && installed.equals(current);

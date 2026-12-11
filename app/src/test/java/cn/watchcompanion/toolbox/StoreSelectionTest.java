@@ -10,10 +10,16 @@ import android.content.pm.PackageInfo;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Looper;
+import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.RadioButton;
 import android.widget.TextView;
+import android.widget.Switch;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.List;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -75,23 +81,25 @@ public class StoreSelectionTest {
         click(root(), "更新源"); assertTrue(((RadioButton)find(dialog(), "三星 Galaxy Store（国区，默认）")).isChecked());
         click(dialog(), "腾讯应用宝"); assertNull(find(root(), "尚未检查版本"));
         select("Google Play"); assertNotNull(find(root(), "尚未检查版本")); playPage(Catalog.OS);
-        click(root(), "检查 · Wear OS 中国版"); waitForRows(); assertNotNull(find(root(), "去商店 · Wear OS 中国版"));
+        click(root(), "检查 · Wear OS by Google 谷歌"); waitForRows(); assertNotNull(find(root(), "去商店 · Wear OS by Google 谷歌"));
         assertNotNull(find(root(), "已收录，适配版本以商店为准")); assertTrue(prefs.contains("checked.play"));
-        select("三星 Galaxy Store（国区，默认）"); assertNull(find(root(), "去商店 · Wear OS 中国版"));
-        assertNotNull(find(root(), "检查 · Wear OS 中国版")); assertNotNull(find(root(), "尚未检查版本"));
+        select("三星 Galaxy Store（国区，默认）"); assertNull(find(root(), "去商店 · Wear OS by Google 谷歌"));
+        assertNotNull(find(root(), "检查 · Wear OS by Google 谷歌")); assertNotNull(find(root(), "尚未检查版本"));
         select("Google Play"); close(); launch(); assertNotNull(find(root(), "Google Play"));
     }
     @Test public void checkAllIncludesInstalledPluginAndMissingChineseListingIsAnError() throws Exception {
-        for (String id : Catalog.CORE) playPage(id);
+        for (String id : Catalog.REQUIRED) playPage(id);
+        for (String id : Catalog.OPTIONAL) playPage(id);
         CatalogSourcesTest.Http.replies.put(Catalog.Store.PLAY.page(Catalog.OS) + "&hl=en", "<title>Not found</title>");
         playPage(PLUGIN);
         PackageInfo plugin = new PackageInfo(); plugin.packageName = PLUGIN; plugin.versionName = "1.4"; plugin.setLongVersionCode(14);
         plugin.applicationInfo = new ApplicationInfo(); plugin.applicationInfo.packageName = PLUGIN; plugin.applicationInfo.nonLocalizedLabel = "Watch7 Manager";
         shadowOf(RuntimeEnvironment.getApplication().getPackageManager()).installPackage(plugin);
         launch(); select("Google Play"); click(root(), "检查全部更新"); waitForRows();
-        assertEquals(4, CatalogSourcesTest.Http.requests.size()); assertNotNull(find(root(), "去商店 · Watch7 Manager"));
-        assertNotNull(find(root(), "重试 · Wear OS 中国版"));
-        select("腾讯应用宝"); assertNull(find(root(), "重试 · Wear OS 中国版"));
+        assertEquals(7, CatalogSourcesTest.Http.requests.size()); assertNotNull(find(root(), "去商店 · Watch7 Manager"));
+        assertTrue(CatalogSourcesTest.Http.requests.contains(Catalog.Store.PLAY.page("com.sec.android.easyMover") + "&hl=en"));
+        assertNotNull(find(root(), "重试 · Wear OS by Google 谷歌"));
+        select("腾讯应用宝"); assertNull(find(root(), "重试 · Wear OS by Google 谷歌"));
     }
     private void canOpen(Intent intent, String pkg) {
         ShadowPackageManager pm = shadowOf(activity.getPackageManager());
@@ -100,15 +108,73 @@ public class StoreSelectionTest {
         pm.addResolveInfoForIntent(intent, resolve);
     }
     @Test public void playHandsExactIdToNativeStoreOrOfficialWebWhenStoreIsMissing() throws Exception {
-        launch(); select("Google Play"); playPage(Catalog.OS); click(root(), "检查 · Wear OS 中国版"); waitForRows();
+        launch(); select("Google Play"); playPage(Catalog.OS); click(root(), "检查 · Wear OS by Google 谷歌"); waitForRows();
         shadowOf(activity.getApplication()).checkActivities(true);
         Intent web = new Intent(Intent.ACTION_VIEW, Uri.parse(Catalog.Store.PLAY.page(Catalog.OS)));
         canOpen(web, "com.example.browser");
-        click(root(), "去商店 · Wear OS 中国版"); Intent sent = shadowOf(activity).getNextStartedActivity();
+        click(root(), "去商店 · Wear OS by Google 谷歌"); Intent sent = shadowOf(activity).getNextStartedActivity();
         assertEquals(web.getData(), sent.getData()); assertNull(sent.getPackage());
         Intent nativePlay = new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + Catalog.OS)).setPackage("com.android.vending");
-        canOpen(nativePlay, "com.android.vending"); click(root(), "去商店 · Wear OS 中国版");
+        canOpen(nativePlay, "com.android.vending"); click(root(), "去商店 · Wear OS by Google 谷歌");
         sent = shadowOf(activity).getNextStartedActivity(); assertEquals(nativePlay.getData(), sent.getData()); assertEquals(nativePlay.getPackage(), sent.getPackage());
         assertFalse(prefs.contains("ready.file"));
+    }
+    private void texts(View view, List<String> labels) {
+        if (view instanceof TextView) labels.add(((TextView)view).getText().toString());
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup)view;
+            for (int i = 0; i < group.getChildCount(); i++) texts(group.getChildAt(i), labels);
+        }
+    }
+    private void installStub(String id, String name) {
+        PackageInfo p = new PackageInfo(); p.packageName = id; p.versionName = "1"; p.setLongVersionCode(1);
+        p.applicationInfo = new ApplicationInfo(); p.applicationInfo.packageName = id; p.applicationInfo.nonLocalizedLabel = name;
+        shadowOf(RuntimeEnvironment.getApplication().getPackageManager()).installPackage(p);
+    }
+    @Test public void requiredAndOptionalRowsFollowSpecifiedOrderAndExactPackages() {
+        installStub(Catalog.HEALTH_SERVICE, "service"); installStub(Catalog.SMART_SWITCH, "Smart Switch"); launch();
+        List<String> names = Arrays.asList("三星健康", "三星智能穿戴", "Wear OS by Google 谷歌", "健康服务", "健康监测器", "S换机助手");
+        List<String> ids = Arrays.asList("com.sec.android.app.shealth", "com.samsung.android.app.watchmanager", "com.google.android.wearable.app.cn",
+                "com.samsung.android.swsportplugin", "com.samsung.android.shealthmonitor", "com.sec.android.easyMover");
+        List<String> labels = new ArrayList<>(); texts(root(), labels);
+        assertEquals(ids, new Apps(activity).ids()); assertEquals(1, labels.indexOf("/ 4 已安装") - labels.indexOf("1"));
+        int previous = labels.indexOf("必装"); assertTrue(previous >= 0);
+        for (int i = 0; i < names.size(); i++) {
+            if (i == 4) { assertTrue(labels.indexOf("可选") > previous); previous = labels.indexOf("可选"); }
+            assertTrue(labels.indexOf(names.get(i)) > previous); previous = labels.indexOf(names.get(i));
+            click(root(), names.get(i)); assertNotNull(find(dialog(), ids.get(i))); click(dialog(), "关闭");
+        }
+        assertTrue(labels.indexOf("手表型号插件") > previous);
+    }
+    @Test public void pairingRecoveryBackgroundAndSyncShortcutsWorkWithoutShizuku() {
+        String plugin = "com.samsung.wearable.watchuniteplugin";
+        installStub(plugin, "Watch Manager"); installStub(Catalog.OS, "Wear OS"); launch(); click(root(), "权限设置");
+        click(root(), "首次配对手表"); assertNotNull(find(dialog(), "打开三星智能穿戴"));
+        click(dialog(), "遇到“无法设置您的手表”"); assertNotNull(find(dialog(), "重新打开三星智能穿戴"));
+        click(dialog(), "打开蓝牙设置"); assertEquals(Settings.ACTION_BLUETOOTH_SETTINGS, shadowOf(activity).getNextStartedActivity().getAction());
+        controller.pause().resume(); click(dialog(), "Wear OS by Google 谷歌");
+        assertEquals("package:" + Catalog.OS, shadowOf(activity).getNextStartedActivity().getDataString());
+        click(dialog(), "关闭");
+        click(root(), "四个组件的后台保活");
+        for (String label : Arrays.asList("Wear OS by Google 谷歌", "三星智能穿戴", "Watch Manager", "三星健康")) assertNotNull(find(dialog(), label));
+        click(dialog(), "Watch Manager"); Intent info = shadowOf(activity).getNextStartedActivity();
+        assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, info.getAction()); assertEquals("package:" + plugin, info.getDataString());
+        controller.pause().resume(); click(dialog(), "打开电池优化设置");
+        assertEquals(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS, shadowOf(activity).getNextStartedActivity().getAction());
+        click(dialog(), "关闭");
+        click(root(), "检查同步状态"); assertNotNull(find(dialog(), "部分卡片显示小锁")); click(dialog(), "打开三星健康");
+        assertNotNull(find(root(), "必装"));  // A phone without Health is sent to downloads.
+    }
+    @Test public void extraPermissionsAreOptInAndRestrictedToDeclaredPairingPermissions() {
+        launch(); click(root(), "权限设置"); assertFalse(((Switch)find(root(), "电话状态与通讯录")).isChecked());
+        click(root(), "电话状态与通讯录"); assertTrue(prefs.getBoolean("calls", false));
+        String[] manifest = {PermissionRules.PHONE, PermissionRules.SENSORS, PermissionRules.FINE, PermissionRules.MOTION, "android.permission.CAMERA"};
+        assertTrue(PermissionRules.requested(Catalog.WEAR, 35, 34, manifest, EnumSet.noneOf(PermissionRules.Extra.class)).isEmpty());
+        List<String> grants = PermissionRules.requested(Catalog.WEAR, 35, 34, manifest, EnumSet.allOf(PermissionRules.Extra.class));
+        assertEquals(Arrays.asList(PermissionRules.FINE, PermissionRules.PHONE, PermissionRules.SENSORS), grants);
+        assertFalse(PermissionRules.canGrant(Catalog.SMART_SWITCH, PermissionRules.CONTACTS));
+        assertFalse(PermissionRules.canGrant(Catalog.HEALTH_SERVICE, PermissionRules.SENSORS));
+        assertFalse(PermissionRules.canMirror(Catalog.MONITOR));
+        assertTrue(PermissionRules.canGrant("com.samsung.wearable.watchuniteplugin", PermissionRules.PHONE));
     }
 }

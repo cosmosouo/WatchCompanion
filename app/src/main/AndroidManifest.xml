@@ -6,6 +6,9 @@
         <package android:name="com.samsung.android.app.watchmanager" />
         <package android:name="com.sec.android.app.shealth" />
         <package android:name="com.google.android.wearable.app.cn" />
+        <package android:name="com.samsung.android.swsportplugin" />
+        <package android:name="com.samsung.android.shealthmonitor" />
+        <package android:name="com.sec.android.easyMover" />
         <package android:name="com.samsung.android.waterplugin" />
         <package android:name="com.samsung.android.heartplugin" />
         <package android:name="com.samsung.android.gearnplugin" />
@@ -15,6 +18,7 @@
         <package android:name="com.samsung.wearable.watch7plugin" />
         <package android:name="com.samsung.wearable.watch8plugin" />
         <package android:name="com.samsung.wearable.watch9plugin" />
+        <package android:name="com.samsung.wearable.watchuniteplugin" />
         <package android:name="moe.shizuku.privileged.api" />
         <intent><action android:name="android.service.notification.NotificationListenerService" /></intent>
     </queries>

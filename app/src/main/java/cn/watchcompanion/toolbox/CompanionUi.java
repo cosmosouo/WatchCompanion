@@ -225,7 +225,8 @@ final class CompanionUi {
             fill(strap);c.drawCircle(0,0,34,pen);stroke(metal,1.5f);c.drawCircle(0,0,34,pen);fill(face);c.drawCircle(0,0,30.5f,pen);
             stroke(metal,.8f);c.drawCircle(0,0,30.4f,pen);
             for(int n=0;n<12;n++){c.save();c.rotate(30*n);stroke(metal,n%3==0?1.4f:.8f);c.drawLine(0,-28.5f,0,n%3==0?-25.5f:-27f,pen);c.restore();}
-            for(int n=0;n<3;n++){stroke(installed[n]?accent:heroLine,2.8f);c.drawArc(rim,-84+n*120,107,false,pen);}
+            float sector = 360f / installed.length;
+            for(int n=0;n<installed.length;n++){stroke(installed[n]?accent:heroLine,2.8f);c.drawArc(rim,-84+n*sector,sector-13,false,pen);}
             c.rotate(-13);stroke(accent,2.1f);c.drawLine(0,-9,0,5,pen);c.drawLine(-5,1,0,6,pen);c.drawLine(0,6,5,1,pen);c.drawLine(-5,10,5,10,pen);c.restore();
         }
     }
@@ -242,6 +243,10 @@ final class CompanionUi {
             heading.addView(iconButton(R.drawable.ic_close,"关闭",dialog::dismiss),dp(48),dp(48));
             ScrollView viewport=new ScrollView(context);viewport.setFillViewport(false);content.addView(viewport,new LinearLayout.LayoutParams(MATCH,WRAP));
             body.setPadding(dp(20),dp(4),dp(20),dp(20));viewport.addView(body);dialog.setContentView(content);
+        }
+        void step(String title, String explanation) {
+            gap(body, 9); TextView heading = type(title, 16, ink, 600); heading.setAccessibilityHeading(true); body.addView(heading);
+            gap(body, 4); body.addView(type(explanation, 14, muted, 400)); gap(body, 6);
         }
         void action(int icon,String title,String detail,Runnable task) { linkRow(body,icon,title,detail,()->{dialog.dismiss();task.run();}); }
         void show() {

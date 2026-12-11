@@ -102,6 +102,7 @@ public class CatalogSourcesTest {
         Catalog.Release result = Catalog.check(HEALTH, "", Catalog.Store.GALAXY, 27);
         assertEquals(2, Http.requests.size()); assertEquals(31, result.code); assertEquals("3.1", result.name);
         Catalog.Release file = result.download(); assertEquals(FULL, file.url); assertEquals(2500, file.size);
+        assertTrue(file.storeFileFor(HEALTH)); assertFalse(file.storeFileFor(Catalog.HEALTH_SERVICE));
         assertTrue(Http.bodies.get(2).contains("name=\"versionCode\">27</param>"));
         assertTrue(Http.bodies.get(2).contains("deviceModel=\"" + android.os.Build.MODEL + "\""));
     }
@@ -174,7 +175,7 @@ public class CatalogSourcesTest {
                 .put("sha256", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").put("apkUrl", FULL).toString());
         for (Catalog.Store store : Catalog.Store.values()) {
             Catalog.Release result = Catalog.check(PLUGIN, url, store, 10);
-            assertEquals(FULL, result.url); assertFalse(result.useStore); assertEquals(45, result.code);
+            assertEquals(FULL, result.url); assertFalse(result.useStore); assertFalse(result.storeFileFor(PLUGIN)); assertEquals(45, result.code);
         }
         assertEquals(3, Http.requests.size()); assertEquals(Catalog.Store.GALAXY, Catalog.Store.saved("old-or-unknown"));
         assertThrows(IOException.class, () -> Catalog.check("com.unrelated.app", url, Catalog.Store.PLAY, 10));

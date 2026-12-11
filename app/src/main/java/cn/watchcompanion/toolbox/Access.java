@@ -19,13 +19,13 @@ final class Access {
         if(response==null || response.isEmpty()) return "需要在系统设置确认";
         String first=response.split("\n",2)[0];return "需手动确认 · "+first.substring(0,Math.min(105,first.length()));
     }
-    static String configure(Apps apps,IBinder service,List<String> selected,boolean mirror,boolean motion) throws Exception {
+    static String configure(Apps apps,IBinder service,List<String> selected,boolean mirror,Set<PermissionRules.Extra> extras) throws Exception {
         StringBuilder output=new StringBuilder();
         for(String id:selected) {
             PackageInfo p=apps.installed(id);
             if(p==null || !apps.trusted(p)) continue;
             output.append(apps.title(id)).append('\n');
-            List<String> permissions=PermissionRules.requested(id,Build.VERSION.SDK_INT,p.applicationInfo.targetSdkVersion,p.requestedPermissions,motion);
+            List<String> permissions=PermissionRules.requested(id,Build.VERSION.SDK_INT,p.applicationInfo.targetSdkVersion,p.requestedPermissions,extras);
             for(String permission:permissions) {
                 boolean enabled=apps.pm.checkPermission(permission,id)==PackageManager.PERMISSION_GRANTED;
                 String response=enabled?"":call(service,PermissionService.GRANT,id,permission);

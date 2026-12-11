@@ -36,7 +36,8 @@ public final class MainActivity extends Activity {
     private boolean permissions, busy, waitingAuth, binding, executing, serviceAttached;
     private String pickId, workLabel=""; private AtomicBoolean cancellation;
     private Shizuku.UserServiceArgs serviceArgs;
-    private List<String> accessSelection; private boolean accessMirror,accessMotion;
+    private List<String> accessSelection; private boolean accessMirror;
+    private EnumSet<PermissionRules.Extra> accessExtras;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved); apps=new Apps(this); transfers=new Transfers(apps);
@@ -74,12 +75,13 @@ public final class MainActivity extends Activity {
         catch (ActivityNotFoundException | SecurityException unavailable) { message("无法打开商店", "请启用浏览器后重试，或在应用更新页切换更新源。"); }
     }
     private void details(String id) { go(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + id))); }
-    private void openWear() {
-        Intent launch = apps.pm.getLaunchIntentForPackage(Catalog.WEAR);
+    private void openWear() { openCompanion(Catalog.WEAR); }
+    private void openCompanion(String id) {
+        Intent launch = apps.pm.getLaunchIntentForPackage(id);
         if (launch != null) { go(launch); return; }
-        if (apps.installed(Catalog.WEAR) == null) {
-            note("先在应用更新页安装三星智能穿戴"); switchPage(false);
-        } else details(Catalog.WEAR);
+        if (apps.installed(id) == null) {
+            note("先在应用更新页安装" + apps.title(id)); switchPage(false);
+        } else details(id);
     }
     private void openShizuku() {
         Intent launch = apps.pm.getLaunchIntentForPackage("moe.shizuku.privileged.api");
@@ -201,8 +203,8 @@ public final class MainActivity extends Activity {
 
     private void drawUpdates() {
         List<String> ids = apps.ids();
-        boolean[] installed = new boolean[Catalog.CORE.size()]; int count = 0;
-        for (int i = 0; i < installed.length; i++) { installed[i] = apps.installed(Catalog.CORE.get(i)) != null; if (installed[i]) count++; }
+        boolean[] installed = new boolean[Catalog.REQUIRED.size()]; int count = 0;
+        for (int i = 0; i < installed.length; i++) { installed[i] = apps.installed(Catalog.REQUIRED.get(i)) != null; if (installed[i]) count++; }
         u.gap(page, 5);
         Catalog.Store store = selectedStore();
         String checkedKey = "checked." + store.key;
@@ -212,10 +214,10 @@ public final class MainActivity extends Activity {
         LinearLayout hero = u.panel(u.hero, u.heroLine, 17, 16); page.addView(hero);
         LinearLayout heroRow = u.row(); hero.addView(heroRow);
         LinearLayout reading = u.column(); u.weight(heroRow, reading);
-        reading.addView(u.type("配套应用", 14, u.muted, 550)); u.gap(reading, 3);
+        reading.addView(u.type("必装应用", 14, u.muted, 550)); u.gap(reading, 3);
         LinearLayout number = u.row(); number.setGravity(Gravity.BOTTOM); reading.addView(number);
         number.addView(u.mono(Integer.toString(count), 42, u.ink)); u.gap(number, 7);
-        TextView suffix = u.type("个已安装", 15, u.ink, 500); suffix.setPadding(0, 0, 0, u.dp(5)); number.addView(suffix);
+        TextView suffix = u.type("/ " + installed.length + " 已安装", 15, u.ink, 500); suffix.setPadding(0, 0, 0, u.dp(5)); number.addView(suffix);
         u.gap(reading, 9);
         Button all = u.button("检查全部更新", R.drawable.ic_update, true, () -> checkVersions(apps.ids())); availability(all, !busy);
         reading.addView(all, new LinearLayout.LayoutParams(CompanionUi.WRAP, CompanionUi.WRAP));
@@ -224,15 +226,19 @@ public final class MainActivity extends Activity {
         View sourceRow = u.linkRow(hero, R.drawable.ic_layers, "更新源", store.label, this::storeSheet);
         availability(sourceRow, !busy && !waitingAuth);
         if (transfers.pending() != null) drawPending();
-        u.section(page, "应用版本");
-        LinearLayout versions = u.panel(u.surface, u.border, 4, 3); page.addView(versions);
-        for (String id : Catalog.CORE) drawAppRow(versions, id);
+        drawAppGroup("必装", Catalog.REQUIRED);
+        drawAppGroup("可选", Catalog.OPTIONAL);
         u.section(page, "手表型号插件");
         LinearLayout tools = u.panel(u.surface, u.border, 4, 4); page.addView(tools);
         u.linkRow(tools, R.drawable.ic_watch, "打开三星智能穿戴", "首次配对时自动匹配表款", this::openWear);
         u.linkRow(tools, R.drawable.ic_file, "导入插件 APK", "选择手机上的新版安装包", () -> pick(null));
-        if (ids.size() > Catalog.CORE.size()) u.rule(tools);
+        if (ids.size() > Catalog.REQUIRED.size() + Catalog.OPTIONAL.size()) u.rule(tools);
         for (String id : ids) if (Catalog.plugin(id)) drawAppRow(tools, id);
+    }
+    private void drawAppGroup(String heading, List<String> ids) {
+        u.section(page, heading);
+        LinearLayout list = u.panel(u.surface, u.border, 4, 3); page.addView(list);
+        for (String id : ids) drawAppRow(list, id);
     }
     private void drawPending() {
         u.gap(page, 10);
@@ -252,7 +258,8 @@ public final class MainActivity extends Activity {
     }
     private int appIcon(String id) {
         if (Catalog.WEAR.equals(id)) return R.drawable.ic_watch;
-        if (Catalog.HEALTH.equals(id)) return R.drawable.ic_heart;
+        if (Catalog.HEALTH.equals(id) || Catalog.MONITOR.equals(id) || Catalog.HEALTH_SERVICE.equals(id)) return R.drawable.ic_heart;
+        if (Catalog.SMART_SWITCH.equals(id)) return R.drawable.ic_update;
         if (Catalog.OS.equals(id)) return R.drawable.ic_layers;
         return R.drawable.ic_plugin;
     }
@@ -262,7 +269,10 @@ public final class MainActivity extends Activity {
     private String purpose(String id) {
         if (Catalog.WEAR.equals(id)) return "首次配对";
         if (Catalog.HEALTH.equals(id)) return "健康记录";
-        if (Catalog.OS.equals(id)) return "向导提示时安装";
+        if (Catalog.OS.equals(id)) return "国行 Wear OS 配对服务";
+        if (Catalog.HEALTH_SERVICE.equals(id)) return "三星健康配套服务";
+        if (Catalog.MONITOR.equals(id)) return "健康监测（依机型与地区）";
+        if (Catalog.SMART_SWITCH.equals(id)) return "换机数据迁移";
         return "型号插件";
     }
     private enum AppAction {
@@ -416,12 +426,73 @@ public final class MainActivity extends Activity {
 
     private int shizuku(){try{if(!Shizuku.pingBinder())return 0;if(Shizuku.isPreV11()||Shizuku.getVersion()<13)return 1;
         return Shizuku.checkSelfPermission()==PackageManager.PERMISSION_GRANTED?3:2;}catch(RuntimeException e){return 0;}}
+    private void drawGuide() {
+        u.section(page, "配对与同步");
+        LinearLayout guide = u.panel(u.surface, u.border, 4, 3); page.addView(guide);
+        u.linkRow(guide, R.drawable.ic_watch, "首次配对手表", "连接手表，处理“无法设置您的手表”", this::pairingSheet);
+        u.rule(guide);
+        u.linkRow(guide, R.drawable.ic_shield, "四个组件的后台保活", "检查权限、电池限制、自启动和多任务锁定", this::backgroundSheet);
+        u.rule(guide);
+        u.linkRow(guide, R.drawable.ic_heart, "检查同步状态", "核对手表电量、健康数据和账号同步", this::syncSheet);
+    }
+    private void pairingSheet() {
+        CompanionUi.Sheet sheet = u.new Sheet("首次配对手表");
+        sheet.step("从三星智能穿戴开始", "让手表停在初始语言或配对界面，在手机打开三星智能穿戴，选择添加设备并核对配对码。Wear OS 中国版作为配套服务使用。");
+        sheet.step("安装对应的 Watch Manager", "保持联网，三星智能穿戴会按表款从三星服务查找并下载型号插件。按向导确认安装和所需权限，直到显示手表主页。");
+        sheet.action(R.drawable.ic_watch, "打开三星智能穿戴", "", this::openWear);
+        sheet.action(R.drawable.ic_update, "遇到“无法设置您的手表”", "清理配对记录并重新连接", this::pairingRecoverySheet);
+        showSheet(sheet, this::pairingSheet);
+    }
+    private void pairingRecoverySheet() {
+        CompanionUi.Sheet sheet = u.new Sheet("无法设置您的手表");
+        sheet.step("1. 先点报错弹窗里的“确定”", "让配对向导完成清理，再退出应用。直接从最近任务划掉可能留下旧状态。");
+        sheet.step("2. 取消旧蓝牙配对", "在手机蓝牙设置里取消这只手表的配对。如果手表已越过初始界面且无法重新进入配对，先备份需要保留的数据，再在手表上恢复出厂设置。重置会清除手表数据。");
+        u.linkRow(sheet.body, R.drawable.ic_sliders, "打开蓝牙设置", "", () -> go(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)));
+        sheet.step("3. 逐一强行停止三个组件", "在应用详情中分别强行停止 Wear OS 中国版、三星智能穿戴和这只手表的 Watch Manager。只停止 Wear OS 可能让旧插件进程继续运行。");
+        componentSettings(sheet, false);
+        sheet.step("4. 重新连接", "从三星智能穿戴重新搜索手表，按向导完成连接。");
+        sheet.action(R.drawable.ic_watch, "重新打开三星智能穿戴", "", this::openWear);
+        showSheet(sheet, this::pairingRecoverySheet);
+    }
+    private void componentSettings(CompanionUi.Sheet sheet, boolean includeHealth) {
+        componentSetting(sheet, Catalog.OS); componentSetting(sheet, Catalog.WEAR);
+        boolean hasPlugin = false;
+        for (String id : apps.ids()) if (Catalog.plugin(id)) { hasPlugin = true; componentSetting(sheet, id); }
+        if (!hasPlugin) u.linkRow(sheet.body, R.drawable.ic_plugin, "查找 Watch Manager 插件", "在应用管理中显示系统或隐藏应用，再搜索 Watch", () -> go(new Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS)));
+        if (includeHealth) componentSetting(sheet, Catalog.HEALTH);
+    }
+    private void componentSetting(CompanionUi.Sheet sheet, String id) {
+        String name = apps.title(id);
+        if (apps.installed(id) != null) u.linkRow(sheet.body, appIcon(id), name, "打开系统应用详情", () -> details(id));
+        else sheet.action(appIcon(id), name, "未安装 · 查看下载来源", () -> { switchPage(false); appSheet(id); });
+    }
+    private void backgroundSheet() {
+        CompanionUi.Sheet sheet = u.new Sheet("四个组件的后台保活");
+        sheet.step("找到这四个组件", "在应用管理中显示系统或隐藏应用，搜索 Wear、Watch 或三星。逐个检查 Wear OS 中国版、三星智能穿戴、对应的 Watch Manager 和三星健康。");
+        sheet.step("识别型号插件", "Watch4、Watch7 可搜索 Galaxy Watch4 Manager、Galaxy Watch7 Manager。Watch8 / Watch9 可搜索统一插件 watchuniteplugin。以配对向导实际安装的插件为准。");
+        componentSettings(sheet, true);
+        sheet.step("权限与通知", "按功能检查蓝牙／附近设备、位置、电话、通讯录和身体传感器。需要转发消息时，为三星智能穿戴或对应插件开启通知使用权。如果配对向导需要识别已装插件，可在提供“读取应用列表”的手机上允许此权限。设好后，可分别强行停止 Wear OS 中国版和 Watch Manager，再打开三星智能穿戴重连。");
+        u.linkRow(sheet.body, R.drawable.ic_sliders, "打开系统通知使用权", "", () -> go(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
+        sheet.step("耗电与启动管理", "逐个将电池策略设为“无限制”“允许完全后台”或“不优化”，再到系统设置或手机管家开启自启动和后台关联启动。重点检查三星智能穿戴和型号插件。");
+        u.linkRow(sheet.body, R.drawable.ic_sliders, "打开电池优化设置", "", () -> go(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)));
+        sheet.step("锁定最近任务", "打开最近任务列表，锁定三星智能穿戴和三星健康。锁定入口因手机系统而异，通常在任务卡片菜单里。");
+        showSheet(sheet, this::backgroundSheet);
+    }
+    private void syncSheet() {
+        CompanionUi.Sheet sheet = u.new Sheet("检查同步状态");
+        sheet.step("检查手表连接", "打开三星智能穿戴，确认首页显示正确的手表型号与当前电量。需要核对手表备份时，可在手表设置的账号与备份页查看最近备份时间（如表款支持）。");
+        sheet.action(R.drawable.ic_watch, "打开三星智能穿戴", "", this::openWear);
+        sheet.step("刷新健康数据与账号同步", "打开三星健康，在“我的”页下拉刷新，查看今天的步数、最近一次睡眠和心率。在“设置 → 与三星账号同步”确认开关已开启，并核对最近同步时间。");
+        sheet.action(R.drawable.ic_heart, "打开三星健康", "", () -> openCompanion(Catalog.HEALTH));
+        sheet.step("部分卡片显示小锁", "国行三星健康 7.1.4.004 等版本可能提前显示功能卡片。部分功能取决于 One UI Watch 版本（如 One UI 9 Watch）、手表硬件或当地开放情况。点开卡片查看要求，用已有健康数据和账号同步时间判断同步状态。");
+        showSheet(sheet, this::syncSheet);
+    }
     private void drawAccess() {
         int status = shizuku();
         String[] states = {"未连接", "版本过低", "等待授权", "已授权"};
         String[] hints = {"在 Shizuku 中用无线调试或 root 启动服务。", "更新至 Shizuku 13 或更高版本后，重新启动服务。",
                 "选择应用并点一键配置，按提示允许助手使用 Shizuku。", "可为选中的应用配置权限并核验结果。"};
-        u.gap(page, 15);
+        drawGuide(); u.gap(page, 15);
         LinearLayout statusBox = u.panel(u.hero, u.heroLine, 16, 15); page.addView(statusBox);
         LinearLayout state = u.row(); statusBox.addView(state);
         state.addView(u.tile(R.drawable.ic_shield, 42, status == 3 ? u.good : u.accent, status == 3 ? u.goodSoft : u.accentSoft), u.dp(42), u.dp(42));
@@ -440,6 +511,7 @@ public final class MainActivity extends Activity {
         LinearLayout targets = u.panel(u.surface, u.border, 4, 3); page.addView(targets);
         List<String> selectable = new ArrayList<>(); boolean hasInstalled = false;
         for (String id : apps.ids()) {
+            if (!PermissionRules.supports(id)) continue;
             PackageInfo local = apps.installed(id);
             if (local == null) continue;
             if (hasInstalled) u.rule(targets);
@@ -460,7 +532,7 @@ public final class MainActivity extends Activity {
             }
             u.linkRow(targets, R.drawable.ic_sliders, "系统权限与后台设置", "版本 " + installedVersion(local), () -> details(id));
         }
-        if (!hasInstalled) u.linkRow(targets, R.drawable.ic_watch, "前往安装配套应用", "还未检测到应用，首次配对先装三星智能穿戴", () -> switchPage(false));
+        if (!hasInstalled) u.linkRow(targets, R.drawable.ic_watch, "前往安装配套应用", "还未检测到可配置的配对组件", () -> switchPage(false));
 
         u.section(page, "配置内容");
         LinearLayout settings = u.panel(u.surface, u.border, 13, 11); page.addView(settings);
@@ -469,7 +541,13 @@ public final class MainActivity extends Activity {
         u.gap(settings, 10); u.rule(settings);
         accessSwitch(settings, "允许手表读取手机通知", "穿戴应用或型号插件可读取微信等通知内容。", "mirror");
         u.rule(settings);
-        accessSwitch(settings, "允许三星健康记录身体活动", "选中三星健康时，为其配置身体活动权限。", "motion");
+        accessSwitch(settings, "允许三星健康记录身体活动", "选中三星健康时，为其配置身体活动权限。", PermissionRules.Extra.MOTION.key);
+        u.rule(settings);
+        accessSwitch(settings, "位置信息", "需要定位功能时，为所选组件配置其声明的位置权限。", PermissionRules.Extra.LOCATION.key);
+        u.rule(settings);
+        accessSwitch(settings, "电话状态与通讯录", "用于手表来电和联系人同步，仅配置所选组件声明的权限。", PermissionRules.Extra.CALLS.key);
+        u.rule(settings);
+        accessSwitch(settings, "身体传感器", "需要读取传感器时，为所选组件配置其声明的身体传感器权限。", PermissionRules.Extra.SENSORS.key);
         u.gap(settings, 8);
         grantButton = u.button("一键配置权限", R.drawable.ic_shield, true, this::startAccess);
         settings.addView(grantButton); updateGrantButton(status, selectable);
@@ -514,7 +592,9 @@ public final class MainActivity extends Activity {
         if(!free())return;accessSelection=new ArrayList<>();
         for(String id:apps.ids())if(apps.trusted(apps.installed(id)) && apps.prefs.getBoolean("selected."+id,true))accessSelection.add(id);
         if(accessSelection.isEmpty()){note("请先安装并选择至少一个签名已确认的应用");return;}
-        accessMirror=apps.prefs.getBoolean("mirror",false);accessMotion=apps.prefs.getBoolean("motion",false);
+        accessMirror=apps.prefs.getBoolean("mirror",false);
+        accessExtras=EnumSet.noneOf(PermissionRules.Extra.class);
+        for(PermissionRules.Extra option:PermissionRules.Extra.values()) if(apps.prefs.getBoolean(option.key,false)) accessExtras.add(option);
         int state=shizuku();if(state<2){openShizuku();return;}
         if(state==2){try{if(Shizuku.shouldShowRequestPermissionRationale()){openShizuku();return;}waitingAuth=true;render();Shizuku.requestPermission(SHIZUKU);}
             catch(RuntimeException e){waitingAuth=false;render();message("授权请求失败",error(e));}return;}
@@ -529,8 +609,9 @@ public final class MainActivity extends Activity {
     private final ServiceConnection connection=new ServiceConnection(){
         @Override public void onServiceConnected(ComponentName name,IBinder service){ui(()->{
             if(!binding||executing)return;executing=true;main.removeCallbacks(serviceTimeout);setProgress("正在配置并核验授权结果…");
-            List<String> targets=new ArrayList<>(accessSelection);boolean mirror=accessMirror,motion=accessMotion;
-            workers.execute(()->{String result;try{result=Access.configure(apps,service,targets,mirror,motion);}catch(Exception e){result="连接中断，可重新执行核对已完成的项目。\n"+error(e);}
+            List<String> targets=new ArrayList<>(accessSelection);boolean mirror=accessMirror;
+            Set<PermissionRules.Extra> extras=EnumSet.copyOf(accessExtras);
+            workers.execute(()->{String result;try{result=Access.configure(apps,service,targets,mirror,extras);}catch(Exception e){result="连接中断，可重新执行核对已完成的项目。\n"+error(e);}
                 String report=result;ui(()->{binding=false;executing=false;detachService();apps.prefs.edit().putString("result",report).putLong("configured",System.currentTimeMillis()).apply();finishWork();message("权限配置结果",report);});});});}
         @Override public void onServiceDisconnected(ComponentName name){ui(()->{if(binding&&!executing)unbindFailed("授权服务已断开");});}
     };

@@ -13,7 +13,11 @@ final class Catalog {
     static final String WEAR="com.samsung.android.app.watchmanager";
     static final String HEALTH="com.sec.android.app.shealth";
     static final String OS="com.google.android.wearable.app.cn";
-    static final List<String> CORE=Arrays.asList(WEAR, HEALTH, OS);
+    static final String HEALTH_SERVICE="com.samsung.android.swsportplugin";
+    static final String MONITOR="com.samsung.android.shealthmonitor";
+    static final String SMART_SWITCH="com.sec.android.easyMover";
+    static final List<String> REQUIRED=Collections.unmodifiableList(Arrays.asList(HEALTH, WEAR, OS, HEALTH_SERVICE));
+    static final List<String> OPTIONAL=Collections.unmodifiableList(Arrays.asList(MONITOR, SMART_SWITCH));
     static final List<String> OLD_PLUGINS=Arrays.asList("com.samsung.android.waterplugin", "com.samsung.android.heartplugin",
             "com.samsung.android.gearnplugin", "com.samsung.android.gearpplugin", "com.samsung.android.geargplugin");
     static final String WEAR_CERT="34DF0E7A9F1CF1892E45C056B4973CD81CCF148A4050D11AEA4AC5A65F900A42";
@@ -24,13 +28,17 @@ final class Catalog {
     static String title(String id) {
         if(WEAR.equals(id)) return "三星智能穿戴";
         if(HEALTH.equals(id)) return "三星健康";
-        if(OS.equals(id)) return "Wear OS 中国版";
+        if(OS.equals(id)) return "Wear OS by Google 谷歌";
+        if(HEALTH_SERVICE.equals(id)) return "健康服务";
+        if(MONITOR.equals(id)) return "健康监测器";
+        if(SMART_SWITCH.equals(id)) return "S换机助手";
         return id;
     }
     static boolean plugin(String id) {
         return id!=null && (OLD_PLUGINS.contains(id) || id.matches("com\\.samsung\\.wearable\\.watch[a-z0-9]{1,24}(plugin|manager)"));
     }
-    static boolean managed(String id) { return CORE.contains(id) || plugin(id); }
+    static boolean listed(String id) { return REQUIRED.contains(id) || OPTIONAL.contains(id); }
+    static boolean managed(String id) { return listed(id) || plugin(id); }
     static String pin(String id) {
         if(WEAR.equals(id)) return WEAR_CERT;
         if(HEALTH.equals(id)) return HEALTH_CERT;
@@ -61,16 +69,19 @@ final class Catalog {
         final long size, code;
         final boolean useStore;
         private final PackageRequest request;
+        private final String storePackage;
         Release(String name, String url, String hash, long size, long code) {
-            this(name, url, hash, size, code, false, null);
+            this(name, url, hash, size, code, false, null, "");
         }
-        private Release(String name, String url, String hash, long size, long code, boolean useStore, PackageRequest request) {
+        private Release(String name, String url, String hash, long size, long code, boolean useStore, PackageRequest request, String storePackage) {
             this.name=name; this.url=url; this.hash=hash; this.size=size; this.code=code;
-            this.useStore=useStore; this.request=request;
+            this.useStore=useStore; this.request=request; this.storePackage=storePackage;
         }
-        static Release listing(String name, long code) { return new Release(name, "", "", -1, code, true, null); }
+        private Release forStorePackage(String id) { return new Release(name, url, hash, size, code, useStore, request, id); }
+        boolean storeFileFor(String id) { return !useStore && !storePackage.isEmpty() && storePackage.equals(id); }
+        static Release listing(String name, long code) { return new Release(name, "", "", -1, code, true, null, ""); }
         static Release onDownload(String name, long code, long size, PackageRequest request) {
-            return new Release(name, "", "", size, code, false, request);
+            return new Release(name, "", "", size, code, false, request, "");
         }
         Release download() throws Exception {
             if (useStore) throw new IOException("请前往所选商店安装适配版本");
@@ -78,7 +89,7 @@ final class Catalog {
             Release file = request.resolve();
             if ((!name.isEmpty() && !name.equals(file.name)) || (code > 0 && code != file.code))
                 throw new IOException("商店版本已变化，请重新检查");
-            return file;
+            return storePackage.isEmpty() ? file : file.forStorePackage(storePackage);
         }
     }
     static Release parseStore(String html, String id) throws Exception {
@@ -158,12 +169,14 @@ final class Catalog {
     static Release check(String id, String source, Store store, long installedCode) throws Exception {
         if (!managed(id)) throw new IOException("不支持的应用包名");
         if (plugin(id) && !source.isEmpty()) return custom(id, source);
+        Release result;
         switch (store) {
-            case GALAXY: return GalaxyStore.lookup(id, installedCode);
-            case TENCENT: return TencentStore.lookup(id);
-            case PLAY: return StoreListing.lookup(store, id);
+            case GALAXY: result = GalaxyStore.lookup(id, installedCode); break;
+            case TENCENT: result = TencentStore.lookup(id); break;
+            case PLAY: result = StoreListing.lookup(store, id); break;
             default: throw new AssertionError(store);
         }
+        return result.forStorePackage(id);
     }
     private static Release custom(String id, String source) throws Exception {
         URL url=https(source);

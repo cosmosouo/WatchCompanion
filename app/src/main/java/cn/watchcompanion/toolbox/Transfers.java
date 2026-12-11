@@ -1,6 +1,7 @@
 package cn.watchcompanion.toolbox;
 
 import android.content.pm.PackageInfo;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import java.io.*;
 import java.security.MessageDigest;
@@ -72,13 +73,19 @@ final class Transfers {
             if(total>0 && done!=total) throw new IOException("下载未完成，请重试");
             if(md!=null && !hash.equals(Catalog.hex(md.digest()))) throw new IOException("文件摘要不匹配，请重新检查更新");
             if(!tmp.renameTo(apk)) throw new IOException("无法保存安装包");
-            PackageInfo info=apps.verify(apk,expected,release);
-            progress.bytes(done,total);
-            File previous=pending();
-            recorded=apps.prefs.edit().putString("ready.file",apk.getName()).putString("ready.id",info.packageName)
-                    .putString("ready.version",info.versionName).putLong("ready.code",info.getLongVersionCode()).putString("ready.source",source).commit();
-            if(!recorded) throw new IOException("安装包状态保存失败，请重试");
-            if(previous!=null && !previous.equals(apk)) previous.delete();
+            synchronized (Transfers.class) {
+                PackageInfo info=apps.verify(apk,expected,release);
+                progress.bytes(done,total);
+                File previous=pending();
+                SharedPreferences.Editor record=apps.prefs.edit().putString("ready.file",apk.getName()).putString("ready.id",info.packageName)
+                        .putString("ready.version",info.versionName).putLong("ready.code",info.getLongVersionCode()).putString("ready.source",source);
+                String signerKey = "storeSigner." + info.packageName;
+                if (release != null && release.storeFileFor(info.packageName) && Catalog.listed(info.packageName) && Catalog.pin(info.packageName).isEmpty() && !apps.prefs.contains(signerKey))
+                    record.putString(signerKey, Apps.signatures(info, false).iterator().next());
+                recorded=record.commit();
+                if(!recorded) throw new IOException("安装包状态保存失败，请重试");
+                if(previous!=null && !previous.equals(apk)) previous.delete();
+            }
         } finally { tmp.delete(); if(!recorded) apk.delete(); }
     }
 }
