@@ -1,7 +1,7 @@
 package cn.watchcompanion.toolbox;
 
 import android.net.Uri;
-import org.json.JSONArray;
+import org.robolectric.RuntimeEnvironment;
 import org.json.JSONObject;
 import org.junit.Before;
 import org.junit.Test;
@@ -19,7 +19,7 @@ import java.util.Map;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 35, instrumentedPackages = "cn.watchcompanion.toolbox", shadows = CatalogSourcesTest.Http.class)
+@Config(sdk = 35, instrumentedPackages = "cn.watchcompanion.toolbox", shadows = {CatalogSourcesTest.Http.class, GooglePlayDownloadsTest.Play.class})
 public class CatalogSourcesTest {
     private static final String HEALTH = Catalog.HEALTH;
     private static final String PLUGIN = "com.samsung.wearable.watch7plugin";
@@ -55,7 +55,7 @@ public class CatalogSourcesTest {
         }
     }
 
-    @Before public void reset() { Http.reset(); }
+    @Before public void reset() { Http.reset(); GooglePlayDownloadsTest.Play.reset(); }
 
     private String listing(Catalog.Store store, String id) {
         return "<meta content='App' property='og:title'><meta property='og:url' content='" + store.page(id) + "'>";
@@ -82,7 +82,7 @@ public class CatalogSourcesTest {
 
     @Test public void tencentUsesExactPackageActualCodeSizeAndChecksum() throws Exception {
         Http.replies.put(TencentStore.DETAIL, tencent().toString());
-        Catalog.Release result = Catalog.check(HEALTH, "", Catalog.Store.TENCENT, 25);
+        Catalog.Release result = Catalog.check(RuntimeEnvironment.getApplication(), HEALTH, "", Catalog.Store.TENCENT, 25);
         assertEquals(HEALTH, new JSONObject(Http.bodies.get(0)).getString("packagename"));
         assertEquals(9007199254740993L, result.code); assertEquals(15000, result.size);
         assertEquals("5.7", result.name); assertEquals(FULL, result.download().url);
@@ -91,15 +91,15 @@ public class CatalogSourcesTest {
     @Test public void tencentRejectsConflictingIdentityAndBadDigest() throws Exception {
         JSONObject record = tencent(); JSONObject apk = record.getJSONObject("app_detail_records").getJSONObject(HEALTH).getJSONObject("apk_all_data");
         apk.put("package_name", PLUGIN); Http.replies.put(TencentStore.DETAIL, record.toString());
-        assertThrows(IOException.class, () -> Catalog.check(HEALTH, "", Catalog.Store.TENCENT, -1));
+        assertThrows(IOException.class, () -> Catalog.check(RuntimeEnvironment.getApplication(), HEALTH, "", Catalog.Store.TENCENT, -1));
         apk.put("package_name", HEALTH).put("sha256", "invalid"); Http.replies.put(TencentStore.DETAIL, record.toString());
-        assertThrows(IOException.class, () -> Catalog.check(HEALTH, "", Catalog.Store.TENCENT, -1));
+        assertThrows(IOException.class, () -> Catalog.check(RuntimeEnvironment.getApplication(), HEALTH, "", Catalog.Store.TENCENT, -1));
         assertEquals(2, Http.requests.size());
     }
     @Test public void galaxyCheckDoesNotAcquireUntilDownloadAndUsesInstalledCode() throws Exception {
         product("0", false);
         Http.replies.put("2311", response("2311", fields("GUID", HEALTH, "downLoadURI", FULL, "contentsSize", "2500")));
-        Catalog.Release result = Catalog.check(HEALTH, "", Catalog.Store.GALAXY, 27);
+        Catalog.Release result = Catalog.check(RuntimeEnvironment.getApplication(), HEALTH, "", Catalog.Store.GALAXY, 27);
         assertEquals(2, Http.requests.size()); assertEquals(31, result.code); assertEquals("3.1", result.name);
         Catalog.Release file = result.download(); assertEquals(FULL, file.url); assertEquals(2500, file.size);
         assertTrue(file.storeFileFor(HEALTH)); assertFalse(file.storeFileFor(Catalog.HEALTH_SERVICE));
@@ -108,23 +108,23 @@ public class CatalogSourcesTest {
     }
     @Test public void galaxyFirstInstallChecksFreeOfferAgainBeforeRequestingFile() throws Exception {
         product("0.00", false); Http.replies.put("3010", response("3010", fields("downLoadURI", FULL)));
-        Catalog.Release result = Catalog.check(HEALTH, "", Catalog.Store.GALAXY, -1);
+        Catalog.Release result = Catalog.check(RuntimeEnvironment.getApplication(), HEALTH, "", Catalog.Store.GALAXY, -1);
         assertEquals(2, Http.requests.size()); assertEquals(FULL, result.download().url);
         assertEquals("2290", Http.requests.get(2)); assertEquals("3010", Http.requests.get(3));
         product("12.00", false);
         assertThrows(IOException.class, result::download);
-        Catalog.Release paid = Catalog.check(HEALTH, "", Catalog.Store.GALAXY, -1);
-        assertTrue(paid.useStore); assertThrows(IOException.class, paid::download);
+        Catalog.Release paid = Catalog.check(RuntimeEnvironment.getApplication(), HEALTH, "", Catalog.Store.GALAXY, -1);
+        assertTrue(paid.listingOnly); assertThrows(IOException.class, paid::download);
     }
     @Test public void galaxyPartnerDownloadRequiresOrderSuccess() throws Exception {
         product("0", true); Http.replies.put("2801", response("2801", fields("downLoadURI", FULL)));
         Http.replies.put("3013", "<response id='3013' returnCode='1'/>");
-        Catalog.Release result = Catalog.check(HEALTH, "", Catalog.Store.GALAXY, -1);
+        Catalog.Release result = Catalog.check(RuntimeEnvironment.getApplication(), HEALTH, "", Catalog.Store.GALAXY, -1);
         assertThrows(IOException.class, result::download);
         Http.replies.put("3013", response("3013", "")); assertEquals(FULL, result.download().url);
     }
     @Test public void galaxyRejectsOtherPackagesPatchesAndChangedVersions() throws Exception {
-        product("0", false); Catalog.Release result = Catalog.check(HEALTH, "", Catalog.Store.GALAXY, 5);
+        product("0", false); Catalog.Release result = Catalog.check(RuntimeEnvironment.getApplication(), HEALTH, "", Catalog.Store.GALAXY, 5);
         for (String row : new String[]{fields("GUID", HEALTH, "packageName", PLUGIN, "downLoadURI", FULL),
                 fields("downLoadURI", "https://cdn.example.org/a.patch"), fields("downLoadURI", FULL, "splitName", "config.arm64_v8a"),
                 fields("GUID", HEALTH, "downLoadURI", FULL, "versionCode", "35")}) {
@@ -134,50 +134,75 @@ public class CatalogSourcesTest {
     @Test public void galaxyUsesPublicPageWhenDeviceIsFiltered() throws Exception {
         Http.replies.put("2040", response("2040", fields("GUID", HEALTH, "productID", "1", "installable", "Y", "installableYN", "N")));
         Http.replies.put(Catalog.Store.GALAXY.page(HEALTH), listing(Catalog.Store.GALAXY, HEALTH));
-        Catalog.Release result = Catalog.check(HEALTH, "", Catalog.Store.GALAXY, 28);
-        assertTrue(result.useStore); assertEquals("", result.name); assertEquals(2, Http.requests.size());
+        Catalog.Release result = Catalog.check(RuntimeEnvironment.getApplication(), HEALTH, "", Catalog.Store.GALAXY, 28);
+        assertTrue(result.listingOnly); assertEquals("", result.name); assertEquals(2, Http.requests.size());
     }
     @Test public void wearableRefreshesPublisherCdnLinkOnlyWhenRequested() throws Exception {
         String address = "https://aka-dn.gw.samsungapps.com/path/User_GalaxyWearable_2.2.72_release.apk?token=";
         Http.replies.put(GalaxyStore.WEAR_PAGE, "<a href='" + address + "old'>Download</a>");
-        Catalog.Release result = Catalog.check(Catalog.WEAR, "", Catalog.Store.GALAXY, -1);
+        Catalog.Release result = Catalog.check(RuntimeEnvironment.getApplication(), Catalog.WEAR, "", Catalog.Store.GALAXY, -1);
         assertEquals("2.2.72", result.name); assertEquals(1, Http.requests.size());
         Http.replies.put(GalaxyStore.WEAR_PAGE, "<a href='" + address + "fresh'>Download</a>");
         assertEquals(address + "fresh", result.download().url);
         Http.replies.put(GalaxyStore.WEAR_PAGE, "<a href='" + address.replace("2.2.72", "2.3.01") + "new'>Download</a>");
         assertThrows(IOException.class, result::download);
     }
-    @Test public void playChecksExactChinesePackageAndHandsOffVersionlessListings() throws Exception {
-        String page = Catalog.Store.PLAY.page(Catalog.OS); String exact = listing(Catalog.Store.PLAY, Catalog.OS);
-        Http.replies.put(page + "&hl=en", exact);
-        Catalog.Release result = Catalog.check(Catalog.OS, "", Catalog.Store.PLAY, 100);
-        assertTrue(result.useStore); assertEquals("", result.name); assertTrue(result.code <= 0);
-        assertThrows(IOException.class, result::download); assertEquals(1, Http.requests.size());
-        for (String other : new String[]{exact.replace(Catalog.OS, "com.google.android.wearable.app"),
-                exact + "<link rel='canonical' href='" + page + "&amp;id=com.example.other'>", exact.replace("play.google.com", "example.org")}) {
-            Http.replies.put(page + "&hl=en", other);
-            assertThrows(IOException.class, () -> Catalog.check(Catalog.OS, "", Catalog.Store.PLAY, 100));
-        }
+    @Test public void galaxyFindsCompleteFileWhenFreeOrderHasNoUrl() throws Exception {
+        product("0", false);
+        Http.replies.put("3010", response("3010", ""));
+        Http.replies.put("2311", response("2311", fields("GUID", HEALTH, "downLoadURI", FULL)));
+        Catalog.Release result = Catalog.check(RuntimeEnvironment.getApplication(), HEALTH, "", Catalog.Store.GALAXY, -1);
+        assertEquals(FULL, result.download().url);
+        assertFalse(Http.bodies.get(Http.bodies.size() - 1).contains("versionCode"));
     }
-    @Test public void playReadsPublicVersionsButLeavesDeliveryWithStore() throws Exception {
-        String url = Catalog.Store.PLAY.page(HEALTH) + "&hl=en"; String head = listing(Catalog.Store.PLAY, HEALTH);
-        String schema = "<script type='application/ld+json'>{\"@type\":\"SoftwareApplication\",\"softwareVersion\":\"8.2\"}</script>";
-        Http.replies.put(url, head + schema); assertEquals("8.2", Catalog.check(HEALTH, "", Catalog.Store.PLAY, -1).name);
-        JSONArray version = new JSONArray().put(new JSONArray().put(new JSONArray().put("7.9")));
-        JSONArray data = new JSONArray().put(1, new JSONArray().put(2, new JSONArray().put(140, version)));
-        Http.replies.put(url, head + "<script>AF_initDataCallback({key:'ds:5',hash:'8',data:" + data + ",sideChannel:{}});</script>");
-        Catalog.Release result = Catalog.check(HEALTH, "", Catalog.Store.PLAY, -1);
-        assertTrue(result.useStore); assertEquals("7.9", result.name);
+    @Test public void knownCatalogueVersionMustMatchTheReplacementFile() throws Exception {
+        product("0",false); Http.replies.put("2290",response("2290",fields("GUID",HEALTH,"productID","00251","version","3.1","versionCode","31","installableYN","N")));
+        JSONObject record=tencent(); Http.replies.put(TencentStore.DETAIL,record.toString());
+        Catalog.Release preferred=Catalog.checkPreferred(RuntimeEnvironment.getApplication(),HEALTH,"",Catalog.Store.GALAXY,-1);
+        assertTrue(preferred.listingOnly); assertEquals(Catalog.Store.GALAXY,preferred.store);
+        record.getJSONObject("app_detail_records").getJSONObject(HEALTH).getJSONObject("apk_all_data").put("version_name","3.1").put("version_code",31);
+        Http.replies.put(TencentStore.DETAIL,record.toString());
+        Catalog.Release alternate=Catalog.checkPreferred(RuntimeEnvironment.getApplication(),HEALTH,"",Catalog.Store.GALAXY,-1);
+        assertEquals(Catalog.Store.TENCENT,alternate.store); assertEquals(FULL,alternate.download().url);
+    }
+    @Test public void aptoideFallbackIsOffByDefaultAndOnlyTriedAfterPrimaryStores() throws Exception {
+        Http.replies.put("2040", null);
+        Http.replies.put(Catalog.Store.GALAXY.page(HEALTH), null);
+        Http.replies.put(TencentStore.DETAIL, null);
+        Http.replies.put(Catalog.Store.TENCENT.page(HEALTH), null);
+        GooglePlayDownloadsTest.Play.available.remove(HEALTH);
+
+        assertThrows(IOException.class, () -> Catalog.checkPreferred(RuntimeEnvironment.getApplication(), HEALTH, "",
+                Catalog.Store.GALAXY, -1));
+        assertFalse(Http.requests.contains(Catalog.Store.APTOIDE.page(HEALTH)));
+
+        RuntimeEnvironment.getApplication().getSharedPreferences("watch", 0).edit()
+                .putBoolean(AptoideStore.AUTO, true).commit();
+        Http.replies.put(Catalog.Store.APTOIDE.page(HEALTH), null);
+        assertThrows(IOException.class, () -> Catalog.checkPreferred(RuntimeEnvironment.getApplication(), HEALTH, "",
+                Catalog.Store.GALAXY, -1));
+        assertTrue(Http.requests.contains(Catalog.Store.APTOIDE.page(HEALTH)));
+        assertEquals(Catalog.HEALTH, GooglePlayDownloadsTest.Play.checks.get(GooglePlayDownloadsTest.Play.checks.size() - 1));
+    }
+    @Test public void publicGalaxyPageAcceptsOnlyAnOfficialFileOfTheSelectedProduct() throws Exception {
+        String page = Catalog.Store.GALAXY.page(HEALTH);
+        String cdn = "https://cdn.samsungapps.com/full.apk";
+        String schema = new JSONObject().put("@type", "SoftwareApplication").put("url", page)
+                .put("softwareVersion", "3.1").put("downloadUrl", cdn).toString().replace("\\/", "/");
+        String html = listing(Catalog.Store.GALAXY, HEALTH) + "<script type='application/ld+json'>" + schema + "</script>";
+        assertEquals(cdn, StoreListing.parse(HEALTH, html).download().url);
+        assertTrue(StoreListing.parse(HEALTH, html.replace(cdn, FULL)).listingOnly);
+        assertThrows(IOException.class, () -> StoreListing.parse(Catalog.WEAR, html));
     }
     @Test public void pluginOverrideTakesPrecedenceForAllStores() throws Exception {
         String url = "https://example.org/latest.json";
         Http.replies.put(url, new JSONObject().put("packageName", PLUGIN).put("versionName", "2").put("versionCode", 45)
                 .put("sha256", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").put("apkUrl", FULL).toString());
         for (Catalog.Store store : Catalog.Store.values()) {
-            Catalog.Release result = Catalog.check(PLUGIN, url, store, 10);
-            assertEquals(FULL, result.url); assertFalse(result.useStore); assertFalse(result.storeFileFor(PLUGIN)); assertEquals(45, result.code);
+            Catalog.Release result = Catalog.check(RuntimeEnvironment.getApplication(), PLUGIN, url, store, 10);
+            assertEquals(FULL, result.url); assertFalse(result.listingOnly); assertFalse(result.storeFileFor(PLUGIN)); assertEquals(45, result.code);
         }
-        assertEquals(3, Http.requests.size()); assertEquals(Catalog.Store.GALAXY, Catalog.Store.saved("old-or-unknown"));
-        assertThrows(IOException.class, () -> Catalog.check("com.unrelated.app", url, Catalog.Store.PLAY, 10));
+        assertEquals(Catalog.Store.values().length, Http.requests.size()); assertEquals(Catalog.Store.GALAXY, Catalog.Store.saved("old-or-unknown"));
+        assertThrows(IOException.class, () -> Catalog.check(RuntimeEnvironment.getApplication(), "com.unrelated.app", url, Catalog.Store.PLAY, 10));
     }
 }

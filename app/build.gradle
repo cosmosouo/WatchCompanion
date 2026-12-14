@@ -1,21 +1,40 @@
-plugins { id 'com.android.application' version '8.7.3' }
+plugins { id 'com.android.application' version '8.13.2' }
 
 android {
     namespace 'cn.watchcompanion.toolbox'
     compileSdk 35
+    buildToolsVersion '35.0.0'
     defaultConfig {
         applicationId 'cn.watchcompanion.toolbox'
         minSdk 28
         targetSdk 34
-        versionCode 4
-        versionName '1.2.1'
+        versionCode 6
+        versionName '1.3.1'
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
     testOptions { unitTests.includeAndroidResources = true }
 }
 dependencies {
+    implementation 'com.auroraoss:gplayapi:4.0.0'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0'
     implementation 'dev.rikka.shizuku:api:13.1.5'
     implementation 'dev.rikka.shizuku:provider:13.1.5'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.14.1'
+    testImplementation 'com.android.tools.build:apksig:8.13.2'
 }
+
+def noticesDir = layout.buildDirectory.dir('generated/thirdPartyResources')
+def copyNotices = tasks.register('prepareThirdPartyNotices', Copy) {
+    from(rootProject.file('THIRD-PARTY-NOTICES.txt'))
+    into(noticesDir.map { it.dir('META-INF') })
+    from(rootProject.file('LICENSE')) {
+        into('licenses')
+        rename { 'WatchCompanion-GPL-3.0.txt' }
+    }
+    from(layout.projectDirectory.dir('src/main/resources/META-INF/licenses')) {
+        into('licenses')
+    }
+}
+android.sourceSets.main.resources.srcDir(noticesDir)
+tasks.named('preBuild').configure { dependsOn(copyNotices) }

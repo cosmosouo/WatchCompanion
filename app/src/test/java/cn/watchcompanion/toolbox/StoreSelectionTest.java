@@ -4,11 +4,8 @@ import android.app.Dialog;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
-import android.content.pm.ResolveInfo;
-import android.net.Uri;
 import android.os.Looper;
 import android.provider.Settings;
 import android.view.View;
@@ -30,12 +27,11 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowDialog;
-import org.robolectric.shadows.ShadowPackageManager;
 import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 35, instrumentedPackages = "cn.watchcompanion.toolbox", shadows = CatalogSourcesTest.Http.class)
+@Config(sdk = 35, instrumentedPackages = "cn.watchcompanion.toolbox", shadows = {CatalogSourcesTest.Http.class, GooglePlayDownloadsTest.Play.class})
 public class StoreSelectionTest {
     private ActivityController<MainActivity> controller;
     private MainActivity activity;
@@ -43,7 +39,7 @@ public class StoreSelectionTest {
     private static final String PLUGIN = "com.samsung.wearable.watch7plugin";
 
     @Before public void setup() {
-        CatalogSourcesTest.Http.reset();
+        CatalogSourcesTest.Http.reset(); GooglePlayDownloadsTest.Play.reset();
         prefs = RuntimeEnvironment.getApplication().getSharedPreferences("watch", 0);
     }
     @After public void close() { if (controller != null) controller.pause().stop().destroy(); }
@@ -65,8 +61,7 @@ public class StoreSelectionTest {
     }
     private void select(String label) { click(root(), "更新源"); click(dialog(), label); }
     private void playPage(String id) {
-        String url = Catalog.Store.PLAY.page(id);
-        CatalogSourcesTest.Http.replies.put(url + "&hl=en", "<meta property='og:title' content='App'><meta property='og:url' content='" + url + "'>");
+        GooglePlayDownloadsTest.Play.available.add(id);
     }
     private void waitForRows() throws InterruptedException {
         long timeout = System.nanoTime() + 10_000_000_000L;
@@ -81,43 +76,50 @@ public class StoreSelectionTest {
         click(root(), "更新源"); assertTrue(((RadioButton)find(dialog(), "三星 Galaxy Store（国区，默认）")).isChecked());
         click(dialog(), "腾讯应用宝"); assertNull(find(root(), "尚未检查版本"));
         select("Google Play"); assertNotNull(find(root(), "尚未检查版本")); playPage(Catalog.OS);
-        click(root(), "检查 · Wear OS by Google 谷歌"); waitForRows(); assertNotNull(find(root(), "去商店 · Wear OS by Google 谷歌"));
-        assertNotNull(find(root(), "已收录，适配版本以商店为准")); assertTrue(prefs.contains("checked.play"));
-        select("三星 Galaxy Store（国区，默认）"); assertNull(find(root(), "去商店 · Wear OS by Google 谷歌"));
+        click(root(), "检查 · Wear OS by Google 谷歌"); waitForRows(); assertNotNull(find(root(), "下载 · Wear OS by Google 谷歌"));
+        assertNotNull(find(root(), "来源 2.0")); assertTrue(prefs.contains("checked.play"));
+        select("三星 Galaxy Store（国区，默认）"); assertNull(find(root(), "下载 · Wear OS by Google 谷歌"));
         assertNotNull(find(root(), "检查 · Wear OS by Google 谷歌")); assertNotNull(find(root(), "尚未检查版本"));
         select("Google Play"); close(); launch(); assertNotNull(find(root(), "Google Play"));
     }
     @Test public void checkAllIncludesInstalledPluginAndMissingChineseListingIsAnError() throws Exception {
         for (String id : Catalog.REQUIRED) playPage(id);
         for (String id : Catalog.OPTIONAL) playPage(id);
-        CatalogSourcesTest.Http.replies.put(Catalog.Store.PLAY.page(Catalog.OS) + "&hl=en", "<title>Not found</title>");
+        GooglePlayDownloadsTest.Play.available.remove(Catalog.OS);
+        CatalogSourcesTest.Http.replies.put("2040",null);
+        CatalogSourcesTest.Http.replies.put(Catalog.Store.GALAXY.page(Catalog.OS),null);
+        CatalogSourcesTest.Http.replies.put(TencentStore.DETAIL,null);
+        CatalogSourcesTest.Http.replies.put(Catalog.Store.TENCENT.page(Catalog.OS),null);
         playPage(PLUGIN);
         PackageInfo plugin = new PackageInfo(); plugin.packageName = PLUGIN; plugin.versionName = "1.4"; plugin.setLongVersionCode(14);
         plugin.applicationInfo = new ApplicationInfo(); plugin.applicationInfo.packageName = PLUGIN; plugin.applicationInfo.nonLocalizedLabel = "Watch7 Manager";
         shadowOf(RuntimeEnvironment.getApplication().getPackageManager()).installPackage(plugin);
         launch(); select("Google Play"); click(root(), "检查全部更新"); waitForRows();
-        assertEquals(7, CatalogSourcesTest.Http.requests.size()); assertNotNull(find(root(), "去商店 · Watch7 Manager"));
-        assertTrue(CatalogSourcesTest.Http.requests.contains(Catalog.Store.PLAY.page("com.sec.android.easyMover") + "&hl=en"));
+        assertEquals(7, GooglePlayDownloadsTest.Play.checks.size()); assertNotNull(find(root(), "下载并核对更新 · Watch7 Manager"));
+        assertTrue(GooglePlayDownloadsTest.Play.checks.contains("com.sec.android.easyMover"));
         assertNotNull(find(root(), "重试 · Wear OS by Google 谷歌"));
         select("腾讯应用宝"); assertNull(find(root(), "重试 · Wear OS by Google 谷歌"));
     }
-    private void canOpen(Intent intent, String pkg) {
-        ShadowPackageManager pm = shadowOf(activity.getPackageManager());
-        ActivityInfo info = pm.addActivityIfNotPresent(new ComponentName(pkg, pkg + ".Details"));
-        ResolveInfo resolve = new ResolveInfo(); resolve.activityInfo = info; resolve.isDefault = true;
-        pm.addResolveInfoForIntent(intent, resolve);
+    @Test public void playDownloadRequestsFilesWithoutOpeningAStoreOrBrowser() throws Exception {
+        launch(); select("Google Play"); playPage(Catalog.OS);
+        click(root(), "检查 · Wear OS by Google 谷歌"); waitForRows();
+        assertEquals(0, GooglePlayDownloadsTest.Play.downloads);
+        click(root(), "下载 · Wear OS by Google 谷歌"); waitForRows();
+        assertEquals(1, GooglePlayDownloadsTest.Play.downloads);
+        assertNull(shadowOf(activity).getNextStartedActivity());
+        assertNotNull(find(dialog(), "换源查找"));
     }
-    @Test public void playHandsExactIdToNativeStoreOrOfficialWebWhenStoreIsMissing() throws Exception {
-        launch(); select("Google Play"); playPage(Catalog.OS); click(root(), "检查 · Wear OS by Google 谷歌"); waitForRows();
-        shadowOf(activity.getApplication()).checkActivities(true);
-        Intent web = new Intent(Intent.ACTION_VIEW, Uri.parse(Catalog.Store.PLAY.page(Catalog.OS)));
-        canOpen(web, "com.example.browser");
-        click(root(), "去商店 · Wear OS by Google 谷歌"); Intent sent = shadowOf(activity).getNextStartedActivity();
-        assertEquals(web.getData(), sent.getData()); assertNull(sent.getPackage());
-        Intent nativePlay = new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + Catalog.OS)).setPackage("com.android.vending");
-        canOpen(nativePlay, "com.android.vending"); click(root(), "去商店 · Wear OS by Google 谷歌");
-        sent = shadowOf(activity).getNextStartedActivity(); assertEquals(nativePlay.getData(), sent.getData()); assertEquals(nativePlay.getPackage(), sent.getPackage());
-        assertFalse(prefs.contains("ready.file"));
+    @Test public void listingOnlyFallsBackInAppAndShowsTheSourceBeforeDownload() throws Exception {
+        CatalogSourcesTest.Http.replies.put("2040",null);
+        String url = Catalog.Store.GALAXY.page(Catalog.OS);
+        CatalogSourcesTest.Http.replies.put(url,"<meta property='og:title' content='Wear'><meta property='og:url' content='"+url+"'>");
+        CatalogSourcesTest.Http.replies.put(TencentStore.DETAIL,null);
+        CatalogSourcesTest.Http.replies.put(Catalog.Store.TENCENT.page(Catalog.OS),null);
+        playPage(Catalog.OS); launch(); click(root(),"检查 · Wear OS by Google 谷歌"); waitForRows();
+        assertNotNull(find(root(),"下载来源 · Google Play")); assertNotNull(find(root(),"三星 Galaxy Store"));
+        click(root(),"Wear OS by Google 谷歌"); assertNotNull(find(dialog(),"下载来源"));
+        click(dialog(),"下载"); waitForRows(); assertEquals(1,GooglePlayDownloadsTest.Play.downloads);
+        assertNull(shadowOf(activity).getNextStartedActivity());
     }
     private void texts(View view, List<String> labels) {
         if (view instanceof TextView) labels.add(((TextView)view).getText().toString());

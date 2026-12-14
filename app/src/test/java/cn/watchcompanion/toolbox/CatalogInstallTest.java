@@ -76,9 +76,9 @@ public class CatalogInstallTest {
             assertThrows(IOException.class, () -> apps.verify(file, pkg, null));
             Catalog.Release arbitrary = new Catalog.Release("2", "https://example.org/file.apk", "", -1, 2);
             assertThrows(IOException.class, () -> apps.verify(file, pkg, arbitrary));
-            Catalog.Release other = Catalog.check(Catalog.WEAR, "", Catalog.Store.TENCENT, -1);
+            Catalog.Release other = Catalog.check(RuntimeEnvironment.getApplication(), Catalog.WEAR, "", Catalog.Store.TENCENT, -1);
             assertThrows(IOException.class, () -> apps.verify(file, pkg, other));
-            Catalog.Release release = Catalog.check(pkg, "", Catalog.Store.TENCENT, -1);
+            Catalog.Release release = Catalog.check(RuntimeEnvironment.getApplication(), pkg, "", Catalog.Store.TENCENT, -1);
             transfers.download(pkg, release, Catalog.Store.TENCENT.label, (done, total) -> {});
             assertNotNull(transfers.pending()); assertEquals(pkg, apps.prefs.getString("ready.id", ""));
             assertEquals(Apps.signatures(Archive.candidate, false).iterator().next(), apps.prefs.getString("storeSigner." + pkg, ""));
@@ -91,7 +91,8 @@ public class CatalogInstallTest {
             transfers.discard();
         }
         archive(Catalog.HEALTH, new Signature(new byte[]{5}));
-        Catalog.Release core = Catalog.check(Catalog.HEALTH, "", Catalog.Store.TENCENT, -1);
+        Catalog.Release core = Catalog.check(RuntimeEnvironment.getApplication(), Catalog.HEALTH, "", Catalog.Store.TENCENT, -1);
         assertThrows(IOException.class, () -> apps.verify(file, Catalog.HEALTH, core));
     }
+
 }

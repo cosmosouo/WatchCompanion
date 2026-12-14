@@ -46,7 +46,7 @@ final class GalaxyStore {
         try {
             return new GalaxyStore().product(id, installedCode);
         } catch (IOException failure) {
-            try { return StoreListing.lookup(Catalog.Store.GALAXY, id); }
+            try { return StoreListing.lookup(id); }
             catch (Exception pageFailure) { failure.addSuppressed(pageFailure); throw failure; }
         }
     }
@@ -109,7 +109,7 @@ final class GalaxyStore {
         List<Map<String,String>> rows;
         if (partner || installedCode <= 0) {
             Map<String,String> offer = detail(id, product);
-            if (!installable(offer) || !freeProduct(value(offer, "sellingPrice", "price"))) throw new IOException("请前往 Galaxy Store 确认当前商品");
+            if (!installable(offer) || !freeProduct(value(offer, "sellingPrice", "price"))) throw new IOException("三星国区当前未提供可免费下载的适配版本");
         }
         if (partner) {
             rows = call("2801", "downloadInfoForTencent", fields("GUID", id, "tencentSource", "general", "lastInterfaceName",
@@ -120,6 +120,10 @@ final class GalaxyStore {
         } else {
             rows = call("3010", "easybuyPurchase", fields("GUID", id, "productID", product, "couponIssuedSEQ", "", "paymentAmountPrice", "",
                     "testPurchaseYn", "N", "autoUpdateYN", "N", "deepLinkSource", "N", "resumeYN", "N", "userID", "", "predeployed", "0"));
+        }
+        // A free first install may have an empty order response. Ask the same catalogue for a full file without an installed version.
+        if (!partner && installedCode <= 0 && emptyOffer(rows, id, product)) {
+            rows = call("2311", "downloadEx2", fields("GUID", id, "productID", product, "dowloadType", "new", "autoUpdateYN", "N", "deepLinkSource", "N", "predeployed", "0", "resumeYN", "N"));
         }
         for (Map<String,String> row : rows) {
             if (!samePackage(row, id)) continue;
@@ -141,7 +145,14 @@ final class GalaxyStore {
             return new Catalog.Release(fileName.isEmpty() ? name : fileName, full.toString(), "",
                     number(row, "contentsSize", "realContentSize", "realContentsSize"), fileCode > 0 ? fileCode : code);
         }
-        throw new IOException("三星未提供此设备可下载的完整安装包，可从应用详情打开商店或切换更新源");
+        throw new IOException("三星未向此设备提供完整安装包，可在助手内换源查找");
+    }
+    private static boolean emptyOffer(List<Map<String,String>> rows, String id, String product) {
+        for (Map<String,String> row : rows) {
+            String sku = value(row, "productID");
+            if (!samePackage(row, id) || (!sku.isEmpty() && !product.equals(sku)) || !installable(row) || !value(row, "downLoadURI", "downloadURI").isEmpty()) return false;
+        }
+        return true;
     }
     static boolean freeProduct(String price) {
         return price.matches("0+(?:\\.0+)?(?:\\s*元)?") || "免费".equals(price) || "free".equalsIgnoreCase(price);

@@ -1,3 +1,15 @@
+Aurora OSS gplayapi 4.0.0
+Maintainer: Rahul Patel (Aurora OSS).
+License copy: app/src/main/resources/META-INF/licenses/gplayapi-GPL-3.0.txt
+Corresponding source: third-party-sources/gplayapi-4.0.0-sources.jar
+Project: https://gitlab.com/AuroraOSS/gplayapi
+
+Kotlin standard library, kotlinx.coroutines, kotlinx.serialization (JetBrains and contributors),
+OkHttp and Okio (Square and contributors), and AndroidX (The Android Open Source Project)
+are distributed under the Apache License 2.0. See META-INF/licenses/Apache-2.0.txt in the APK.
+The Protobuf Java Lite runtime is distributed under the BSD 3-Clause License.
+See META-INF/licenses/protobuf-BSD.txt in the APK.
+
 Shizuku API 13.1.5
 https://github.com/RikkaApps/Shizuku-API
 

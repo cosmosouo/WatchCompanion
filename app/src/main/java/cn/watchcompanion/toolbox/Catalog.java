@@ -1,5 +1,6 @@
 package cn.watchcompanion.toolbox;
 
+import android.content.Context;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.*;
@@ -23,6 +24,7 @@ final class Catalog {
     static final String WEAR_CERT="34DF0E7A9F1CF1892E45C056B4973CD81CCF148A4050D11AEA4AC5A65F900A42";
     static final String HEALTH_CERT="B9A42DD5FC4E054889AE4127A6274CEC64E75C41733D42F5991E7019F9EA5CAF";
     static final String OS_CERT="85CD5973541BE6F477D847A0BCC6AA2527684B819CD5968529664CB07157B6FE";
+    static final String HEALTH_SERVICE_CERT="4A6FCCDA080B3057DC3F98641D00F4F7E268F2F2D95CD77D9A034276AA3D192A";
     private static final Pattern PAGE_DATA=Pattern.compile("<script\\b[^>]*\\bid=[\"']__NEXT_DATA__[\"'][^>]*>(.*?)</script>", Pattern.CASE_INSENSITIVE|Pattern.DOTALL);
 
     static String title(String id) {
@@ -45,20 +47,39 @@ final class Catalog {
         if(OS.equals(id)) return OS_CERT;
         return "";
     }
+    static String mirrorPin(String id) {
+        if (MONITOR.equals(id)) return HEALTH_CERT;
+        if (SMART_SWITCH.equals(id)) return WEAR_CERT;
+        if (HEALTH_SERVICE.equals(id)) return HEALTH_SERVICE_CERT;
+        return pin(id);
+    }
     enum Store {
         GALAXY("galaxy", "三星 Galaxy Store", "https://apps.galaxyappstore.com/detail/"),
         TENCENT("tencent", "腾讯应用宝", "https://sj.qq.com/appdetail/"),
-        PLAY("play", "Google Play", "https://play.google.com/store/apps/details?id=");
+        PLAY("play", "Google Play", "https://play.google.com/store/apps/details?id="),
+        APTOIDE("aptoide", "Aptoide", "https://ws75.aptoide.com/api/7/app/get/package_name="),
+        APKMIRROR("apkmirror", "APKMirror", "https://www.apkmirror.com/apk/");
 
+        static final List<Store> PRIMARY = Collections.unmodifiableList(Arrays.asList(GALAXY, TENCENT, PLAY));
         final String key, label;
         private final String pagePrefix;
         Store(String key, String label, String pagePrefix) {
             this.key = key; this.label = label; this.pagePrefix = pagePrefix;
         }
-        String page(String id) { return pagePrefix + id; }
+        String page(String id) {
+            if (this == APKMIRROR) return pagePrefix + ApkMirror.path(id);
+            if (this == APTOIDE && SMART_SWITCH.equals(id)) return pagePrefix + id + "/store_name=appupdater";
+            return pagePrefix + id;
+        }
         static Store saved(String key) {
-            for (Store store : values()) if (store.key.equals(key)) return store;
+            for (Store store : PRIMARY) if (store.key.equals(key)) return store;
             return GALAXY;
+        }
+        static EnumSet<Store> alternatives(String id, Store from, boolean includeAptoide) {
+            EnumSet<Store> choices = EnumSet.copyOf(PRIMARY);
+            if (includeAptoide && AptoideStore.supports(id)) choices.add(APTOIDE);
+            choices.remove(from);
+            return choices;
         }
     }
 
@@ -67,29 +88,42 @@ final class Catalog {
     static final class Release {
         final String name, url, hash;
         final long size, code;
-        final boolean useStore;
+        final boolean listingOnly;
+        final PlayFiles playFiles;
+        final Store store;
         private final PackageRequest request;
         private final String storePackage;
         Release(String name, String url, String hash, long size, long code) {
-            this(name, url, hash, size, code, false, null, "");
+            this(name, url, hash, size, code, false, null, "", null, null);
         }
-        private Release(String name, String url, String hash, long size, long code, boolean useStore, PackageRequest request, String storePackage) {
+        private Release(String name, String url, String hash, long size, long code, boolean listingOnly, PackageRequest request, String storePackage, PlayFiles playFiles, Store store) {
             this.name=name; this.url=url; this.hash=hash; this.size=size; this.code=code;
-            this.useStore=useStore; this.request=request; this.storePackage=storePackage;
+            this.listingOnly=listingOnly; this.request=request; this.storePackage=storePackage; this.playFiles=playFiles; this.store=store;
         }
-        private Release forStorePackage(String id) { return new Release(name, url, hash, size, code, useStore, request, id); }
-        boolean storeFileFor(String id) { return !useStore && !storePackage.isEmpty() && storePackage.equals(id); }
-        static Release listing(String name, long code) { return new Release(name, "", "", -1, code, true, null, ""); }
+        private Release forStorePackage(String id, Store origin) { return new Release(name, url, hash, size, code, listingOnly, request, id, playFiles, origin); }
+        // A mirror cannot establish a first-install signing identity for a package.
+        boolean storeFileFor(String id) { return !listingOnly && Store.PRIMARY.contains(store) && storePackage.equals(id); }
+        static Release fromApkMirror(String id, String url, long size) throws IOException {
+            if (!listed(id) || !ApkMirror.allowed(url)) throw new IOException("APKMirror 下载地址无效");
+            return new Release("", url, "", size, -1).forStorePackage(id, Store.APKMIRROR);
+        }
+        boolean mirrorFile() { return store == Store.APTOIDE || store == Store.APKMIRROR; }
+        HttpsURLConnection openFile() throws IOException {
+            if (!mirrorFile()) return open(url);
+            return open(url, store);
+        }
+        static Release listing(String name, long code) { return new Release(name, "", "", -1, code, true, null, "", null, null); }
+        static Release play(String name, long code, PlayFiles parts) { return new Release(name, "", "", parts.size, code, false, null, "", parts, null); }
         static Release onDownload(String name, long code, long size, PackageRequest request) {
-            return new Release(name, "", "", size, code, false, request, "");
+            return new Release(name, "", "", size, code, false, request, "", null, null);
         }
         Release download() throws Exception {
-            if (useStore) throw new IOException("请前往所选商店安装适配版本");
+            if (listingOnly) throw new IOException("当前来源仅提供版本信息，可在助手内切换来源查找安装包");
             if (request == null) return this;
             Release file = request.resolve();
             if ((!name.isEmpty() && !name.equals(file.name)) || (code > 0 && code != file.code))
                 throw new IOException("商店版本已变化，请重新检查");
-            return storePackage.isEmpty() ? file : file.forStorePackage(storePackage);
+            return storePackage.isEmpty() ? file : file.forStorePackage(storePackage, store);
         }
     }
     static Release parseStore(String html, String id) throws Exception {
@@ -120,8 +154,13 @@ final class Catalog {
         return url;
     }
     static HttpsURLConnection open(String address) throws IOException {
+        return open(address, null);
+    }
+    private static HttpsURLConnection open(String address, Store mirror) throws IOException {
         URL url=https(address);
         for(int i=0;i<6;i++) {
+            if (mirror == Store.APTOIDE && !AptoideStore.allowed(url.toString())) throw new IOException("Aptoide 文件地址无效");
+            if (mirror == Store.APKMIRROR && !ApkMirror.allowed(url.toString())) throw new IOException("APKMirror 文件地址无效");
             HttpsURLConnection http=(HttpsURLConnection)url.openConnection();
             http.setInstanceFollowRedirects(false); http.setConnectTimeout(10000); http.setReadTimeout(25000);
             http.setRequestProperty("User-Agent","Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36");
@@ -166,17 +205,45 @@ final class Catalog {
             return out.toString("UTF-8");
         }
     }
-    static Release check(String id, String source, Store store, long installedCode) throws Exception {
+    static Release check(Context context, String id, String source, Store store, long installedCode) throws Exception {
         if (!managed(id)) throw new IOException("不支持的应用包名");
         if (plugin(id) && !source.isEmpty()) return custom(id, source);
         Release result;
         switch (store) {
             case GALAXY: result = GalaxyStore.lookup(id, installedCode); break;
             case TENCENT: result = TencentStore.lookup(id); break;
-            case PLAY: result = StoreListing.lookup(store, id); break;
+            case PLAY: result = GooglePlayStore.lookup(context, id); break;
+            case APTOIDE: result = AptoideStore.lookup(id); break;
+            case APKMIRROR: throw new IOException("请在 APKMirror 页面手动选择完整 APK");
             default: throw new AssertionError(store);
         }
-        return result.forStorePackage(id);
+        return result.forStorePackage(id, store);
+    }
+    static Release checkPreferred(Context context, String id, String source, Store preferred, long installedCode) throws Exception {
+        if (!source.isEmpty() || !managed(id)) return check(context, id, source, preferred, installedCode);
+        Release listing = null, installedMatch = null; String reason = "未取得版本信息";
+        try {
+            listing = check(context, id, "", preferred, installedCode);
+            if (!listing.listingOnly) return listing;
+        } catch (Exception e) { if (e.getMessage() != null) reason = e.getMessage(); }
+        boolean includeAptoide = context.getSharedPreferences("watch", Context.MODE_PRIVATE).getBoolean(AptoideStore.AUTO, false);
+        for (Store alternative : Store.alternatives(id, preferred, includeAptoide)) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("检查已中止");
+            try {
+                Release file = check(context, id, "", alternative, installedCode);
+                if (file.listingOnly) continue;
+                // A known release in the primary catalogue is only substituted by that same version.
+                if (listing != null && ((listing.code > 0 && listing.code != file.code) || (!listing.name.isEmpty() && !listing.name.equals(file.name)))) continue;
+                if (file.code > 0 && file.code <= installedCode) {
+                    if (installedMatch == null || installedMatch.code < file.code) installedMatch = file;
+                    continue;
+                }
+                return file;
+            } catch (Exception unavailable) { /* Other stores may still have a file for the same package. */ }
+        }
+        if (installedMatch != null) return installedMatch;
+        if (listing != null) return listing;
+        throw new IOException(preferred.label + " · " + reason + "。其他来源也未找到适配的安装包");
     }
     private static Release custom(String id, String source) throws Exception {
         URL url=https(source);

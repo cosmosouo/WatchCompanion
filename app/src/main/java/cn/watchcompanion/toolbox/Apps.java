@@ -54,23 +54,42 @@ final class Apps {
         if(Catalog.plugin(p.packageName) && current.size()==1) prefs.edit().putString("trust."+p.packageName,current.iterator().next()).apply();
     }
     PackageInfo verify(File file, String expected, Catalog.Release release) throws IOException {
-        PackageInfo archive=pm.getPackageArchiveInfo(file.getAbsolutePath(),PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_META_DATA);
-        if(archive==null || archive.signingInfo==null) throw new IOException("无法识别签名完整的单个 APK，请选择 .apk 文件");
+        PackageInfo archive=pm.getPackageArchiveInfo(file.getAbsolutePath(),PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_META_DATA | PackageManager.GET_CONFIGURATIONS);
+        if(archive==null || archive.signingInfo==null) throw new IOException("无法识别签名完整的安装包");
         String id=archive.packageName;
         if(!Catalog.managed(id) || (expected!=null && !expected.equals(id))) throw new IOException("安装包与选定的配套应用不匹配");
         if(archive.applicationInfo==null || archive.applicationInfo.minSdkVersion>Build.VERSION.SDK_INT) throw new IOException("此版本要求更高的 Android 版本");
-        if ((archive.splitNames != null && archive.splitNames.length > 0) || (archive.applicationInfo.metaData != null
+        if (archive.reqFeatures != null) {
+            for (FeatureInfo feature : archive.reqFeatures) {
+                if (PackageManager.FEATURE_WATCH.equals(feature.name) && (feature.flags & FeatureInfo.FLAG_REQUIRED) != 0)
+                    throw new IOException("该安装包适用于手表，请选择手机版 APK");
+            }
+        }
+        if (file.isDirectory()) {
+            File[] parts = file.listFiles();
+            if (archive.splitNames == null || parts == null || parts.length < 2 || archive.splitNames.length != parts.length - 1 || !new File(file, "base.apk").isFile())
+                throw new IOException("安装包的分包集合不完整，请重新下载");
+        } else if ((archive.splitNames != null && archive.splitNames.length > 0) || (archive.applicationInfo.metaData != null
                 && archive.applicationInfo.metaData.getBoolean("com.android.vending.splits.required", false)))
-            throw new IOException("此应用需要分包，请在对应商店安装适配版本");
+            throw new IOException("此应用需要配套分包，可在助手内选择 Google Play 重新检查");
         PackageInfo old=installed(id);
         Set<String> current=signatures(archive,false), history=signatures(archive,true);
         if(current.isEmpty()) throw new IOException("安装包缺少签名");
+        if (release != null && release.mirrorFile()) {
+            if (archive.getLongVersionCode() <= 0 || archive.versionName == null || archive.versionName.trim().isEmpty())
+                throw new IOException("备用源安装包缺少版本信息");
+            String pin = Catalog.mirrorPin(id);
+            if (current.size() != 1 || (!pin.isEmpty() && !history.contains(pin)))
+                throw new IOException("备用源安装包签名与已核对的发布者不符");
+        }
         if (!Catalog.pin(id).isEmpty() && !coreSigned(archive)) throw new IOException("签名与已核对的发布者不符");
         if (Catalog.listed(id) && Catalog.pin(id).isEmpty()) {
             String signer = prefs.getString("storeSigner." + id, "");
+            String mirrorPin = Catalog.mirrorPin(id);
+            boolean verifiedMirror = release != null && release.mirrorFile() && !mirrorPin.isEmpty() && history.contains(mirrorPin);
             if (archive.signingInfo.hasMultipleSigners() || current.size() != 1 || (!signer.isEmpty() && !history.contains(signer)))
                 throw new IOException("安装包签名与已核对的商店版本不符");
-            if (signer.isEmpty() && old == null && (release == null || !release.storeFileFor(id))
+            if (signer.isEmpty() && old == null && !verifiedMirror && (release == null || !release.storeFileFor(id))
                     && !history.contains(Catalog.WEAR_CERT) && !history.contains(Catalog.HEALTH_CERT))
                 throw new IOException("首次安装请从所选商店取得此应用，以核对签名。安装后可导入同签名的更新。");
         }
