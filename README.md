@@ -6,18 +6,19 @@
 
 [前往 GitHub Releases 下载 APK](https://github.com/cosmosouo/WatchCompanion/releases)
 
-已安装本项目原签名版本的用户可覆盖安装 v1.5.0。检查更新、下载应用、查看配对指引和打开系统设置均可直接使用。批量配置权限需要先启动 Shizuku 13 或更高版本；静默安装支持 Shizuku、Dhizuku 与 Root。
+已安装本项目原签名版本的用户可覆盖安装 v1.5.1。检查更新、下载应用、查看配对指引和打开系统设置均可直接使用。批量配置权限需要先启动 Shizuku 13 或更高版本；静默安装支持 Shizuku、Dhizuku 与 Root。
 
-「应用更新」按以下顺序显示下载清单。首页进度统计四项必装应用，「检查全部更新」同时检查可选应用和已识别的型号插件。
+「应用更新」按以下顺序显示下载清单。首页进度统计三项必装应用，「检查全部更新」同时检查可选应用和已识别的型号插件。
 
 | 分组 | 应用 | Android 包名 |
 | --- | --- | --- |
 | 必装 | 三星健康 | `com.sec.android.app.shealth` |
 | 必装 | 三星智能穿戴 | `com.samsung.android.app.watchmanager` |
 | 必装 | Wear OS by Google 谷歌（中国版） | `com.google.android.wearable.app.cn` |
-| 必装 | 健康服务 | `com.samsung.android.swsportplugin` |
+| 可选 | 健康服务 | `com.samsung.android.swsportplugin` |
 | 可选 | 健康监测器 | `com.samsung.android.shealthmonitor` |
 | 可选 | S换机助手 | `com.sec.android.easyMover` |
+| 可选 | 三星智能卡 | `com.samsung.android.samsungpay.gear` |
 
 ## 界面预览
 
@@ -58,7 +59,7 @@
 
 全局更新源会记住上次选择。首选源不可达或仅有商品详情时，助手自动检查其他内置源，在列表中标明实际下载来源。首选源已给出版本时，自动替补须匹配该版本。点击「换源查找」也可以查看其他来源的版本并自行选择。下载从用户点击后开始，「待安装」会标明实际来源。应用是否上架和能否取得文件取决于地区、设备、网络及商店的分发条件。Wear OS 中国版始终按 `com.google.android.wearable.app.cn` 查询。APKMirror 在应用内提供手动选包和下载，没有自动版本目录解析，也不绕过网站验证。Aptoide 没有收录健康服务和 Wear OS 中国版。
 
-助手在下载时校验来源提供的文件摘要，安装前核对包名和版本，并按 Android 的长版本号拦截重复安装或降级。三星智能穿戴、三星健康和 Wear OS 中国版使用内置证书指纹。健康服务、健康监测器和 S换机助手首次从内置商店下载并校验完整 APK 后，助手按包名保存该版本的签名，后续核对同一签名或 Android 认可的签名轮换。已有安装还会核对本机签名。首次通过助手安装 APK 需要在系统页面允许此安装来源。
+助手在下载时校验来源提供的文件摘要，安装前核对包名和版本，并按 Android 的长版本号拦截重复安装或降级。三星智能穿戴、三星健康和 Wear OS 中国版使用内置证书指纹。健康服务、健康监测器、S换机助手和三星智能卡首次从内置商店下载并校验完整 APK 后，助手按包名保存该版本的签名，后续核对同一签名或 Android 认可的签名轮换。已有安装还会核对本机签名。首次通过助手安装 APK 需要在系统页面允许此安装来源。
 
 Aptoide 的目录 SHA-1、下载文件摘要、设备要求和三星发布证书会分别核对。健康服务使用从设备实际安装包核对的三星证书指纹。APKMirror 选中的文件也会执行包名、版本与证书检查。助手拒绝从 APKMirror 导入手表系统包、APK 分包集合和压缩包。APKMirror 网页下载是否可用取决于网站验证、网络和该应用当前的页面内容。
 

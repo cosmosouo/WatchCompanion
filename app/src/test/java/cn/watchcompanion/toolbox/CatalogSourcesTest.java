@@ -253,6 +253,25 @@ public class CatalogSourcesTest {
         Catalog.Release result = Catalog.check(RuntimeEnvironment.getApplication(), HEALTH, "", Catalog.Store.GALAXY, 28);
         assertTrue(result.listingOnly); assertEquals("", result.name); assertEquals(2, Http.requests.size());
     }
+    @Test public void galaxyFallsBackToDirect2290DetailWhen2040SearchOmitsPackageName() throws Exception {
+        // Samsung Galaxy Store 2040 search returns unrelated items when queried by package name
+        // for apps such as Samsung Health / Health Service / Samsung Pay Watch.
+        Http.replies.put("2040", response("2040", fields("GUID", "com.unrelated.app", "productID", "99999")));
+        Http.replies.put("2290", response("2290", fields("GUID", HEALTH, "productID", "000006970148",
+                "version", "7.1.4.004", "versionCode", "7014004", "sellingPrice", "0.00",
+                "installableYN", "Y", "linkProductYn", "0", "realContentsSize", "402934334")));
+        Http.replies.put("3010", "<SamsungProtocol><response id='3010' returnCode='1'><errorInfo><errorString errorCode='9906'>mnc</errorString></errorInfo></response></SamsungProtocol>");
+        Http.replies.put("2311:stateless", response("2311", fields("GUID", HEALTH, "productID", "000006970148",
+                "version", "7.1.4.004", "versionCode", "7014004", "downLoadURI", FULL, "contentsSize", "402934334")));
+        Catalog.Release result = Catalog.check(RuntimeEnvironment.getApplication(), HEALTH, "", Catalog.Store.GALAXY, -1);
+        assertFalse(result.listingOnly);
+        assertEquals("7.1.4.004", result.name);
+        assertEquals(7014004L, result.code);
+        assertEquals(402934334L, result.size);
+        Catalog.Release file = result.download();
+        assertEquals(FULL, file.url);
+        assertTrue(file.storeFileFor(HEALTH));
+    }
     @Test public void wearableRefreshesPublisherCdnLinkOnlyWhenRequested() throws Exception {
         String address = "https://aka-dn.gw.samsungapps.com/path/User_GalaxyWearable_2.2.72_release.apk?token=";
         Http.replies.put(GalaxyStore.WEAR_PAGE, "<a href='" + address + "old'>Download</a>");

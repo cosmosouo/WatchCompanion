@@ -70,7 +70,7 @@ public class CatalogInstallTest {
     @Test public void officialFirstDownloadBindsEachNewPackageToItsSigner() throws Exception {
         Apps apps = new Apps(RuntimeEnvironment.getApplication()); Transfers transfers = new Transfers(apps);
         File file = new File(apps.context.getCacheDir(), "import.apk");
-        for (String pkg : Arrays.asList(Catalog.HEALTH_SERVICE, Catalog.MONITOR, Catalog.SMART_SWITCH)) {
+        for (String pkg : Arrays.asList(Catalog.HEALTH_SERVICE, Catalog.MONITOR, Catalog.SMART_SWITCH, Catalog.SAMSUNG_PAY)) {
             Signature first = new Signature(pkg.getBytes("UTF-8")), second = new Signature(new byte[]{9});
             archive(pkg, first);
             assertThrows(IOException.class, () -> apps.verify(file, pkg, null));

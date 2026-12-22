@@ -28,6 +28,7 @@ final class ApkMirror {
             case Catalog.HEALTH_SERVICE: return samsung + Uri.encode("三星健康数据同步插件").toLowerCase(Locale.ROOT) + "/";
             case Catalog.MONITOR: return samsung + "samsung-health-monitor-2/";
             case Catalog.SMART_SWITCH: return samsung + "smart-switch/";
+            case Catalog.SAMSUNG_PAY: return samsung + "samsung-pay-watch-plug-in/";
             default: throw new IllegalArgumentException("未收录此应用");
         }
     }

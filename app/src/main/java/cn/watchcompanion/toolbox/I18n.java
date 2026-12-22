@@ -152,6 +152,7 @@ public final class I18n {
         put("健康服务", "健康服務", "健康服務", "Health Service");
         put("健康监测器", "健康監測器", "健康監測器", "Health Monitor");
         put("S换机助手", "S換機助手", "S換機助手", "Smart Switch");
+        put("三星智能卡", "三星智慧卡", "三星智能卡", "Samsung Pay (Watch)");
     }
 
     private I18n() {}

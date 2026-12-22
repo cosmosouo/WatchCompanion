@@ -99,8 +99,10 @@ public class StoreSelectionTest {
         plugin.applicationInfo = new ApplicationInfo(); plugin.applicationInfo.packageName = PLUGIN; plugin.applicationInfo.nonLocalizedLabel = "Watch7 Manager";
         shadowOf(RuntimeEnvironment.getApplication().getPackageManager()).installPackage(plugin);
         launch(); select("Google Play"); click(root(), "检查全部更新"); waitForRows();
-        assertEquals(7, GooglePlayDownloadsTest.Play.checks.size()); assertNotNull(find(root(), "下载并核对更新 · Watch7 Manager"));
+        assertEquals(Catalog.REQUIRED.size() + Catalog.OPTIONAL.size() + 1, GooglePlayDownloadsTest.Play.checks.size());
+        assertNotNull(find(root(), "下载并核对更新 · Watch7 Manager"));
         assertTrue(GooglePlayDownloadsTest.Play.checks.contains("com.sec.android.easyMover"));
+        assertTrue(GooglePlayDownloadsTest.Play.checks.contains(Catalog.SAMSUNG_PAY));
         assertNotNull(find(root(), "重试 · Wear OS by Google 谷歌"));
         select("腾讯应用宝"); assertNull(find(root(), "重试 · Wear OS by Google 谷歌"));
     }
@@ -138,15 +140,15 @@ public class StoreSelectionTest {
         shadowOf(RuntimeEnvironment.getApplication().getPackageManager()).installPackage(p);
     }
     @Test public void requiredAndOptionalRowsFollowSpecifiedOrderAndExactPackages() {
-        installStub(Catalog.HEALTH_SERVICE, "service"); installStub(Catalog.SMART_SWITCH, "Smart Switch"); launch();
-        List<String> names = Arrays.asList("三星健康", "三星智能穿戴", "Wear OS by Google 谷歌", "健康服务", "健康监测器", "S换机助手");
+        installStub(Catalog.WEAR, "wear"); installStub(Catalog.HEALTH_SERVICE, "service"); installStub(Catalog.SAMSUNG_PAY, "Samsung Pay"); launch();
+        List<String> names = Arrays.asList("三星健康", "三星智能穿戴", "Wear OS by Google 谷歌", "健康服务", "健康监测器", "S换机助手", "三星智能卡");
         List<String> ids = Arrays.asList("com.sec.android.app.shealth", "com.samsung.android.app.watchmanager", "com.google.android.wearable.app.cn",
-                "com.samsung.android.swsportplugin", "com.samsung.android.shealthmonitor", "com.sec.android.easyMover");
+                "com.samsung.android.swsportplugin", "com.samsung.android.shealthmonitor", "com.sec.android.easyMover", "com.samsung.android.samsungpay.gear");
         List<String> labels = new ArrayList<>(); texts(root(), labels);
-        assertEquals(ids, new Apps(activity).ids()); assertEquals(1, labels.indexOf("/ 4 已安装") - labels.indexOf("1"));
+        assertEquals(ids, new Apps(activity).ids()); assertEquals(1, labels.indexOf("/ 3 已安装") - labels.indexOf("1"));
         int previous = labels.indexOf("必装"); assertTrue(previous >= 0);
         for (int i = 0; i < names.size(); i++) {
-            if (i == 4) { assertTrue(labels.indexOf("可选") > previous); previous = labels.indexOf("可选"); }
+            if (i == 3) { assertTrue(labels.indexOf("可选") > previous); previous = labels.indexOf("可选"); }
             assertTrue(labels.indexOf(names.get(i)) > previous); previous = labels.indexOf(names.get(i));
             click(root(), names.get(i)); assertNotNull(find(dialog(), ids.get(i))); click(dialog(), "关闭");
         }

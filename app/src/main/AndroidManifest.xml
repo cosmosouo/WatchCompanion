@@ -12,6 +12,7 @@
         <package android:name="com.samsung.android.swsportplugin" />
         <package android:name="com.samsung.android.shealthmonitor" />
         <package android:name="com.sec.android.easyMover" />
+        <package android:name="com.samsung.android.samsungpay.gear" />
         <package android:name="com.samsung.android.waterplugin" />
         <package android:name="com.samsung.android.heartplugin" />
         <package android:name="com.samsung.android.gearnplugin" />

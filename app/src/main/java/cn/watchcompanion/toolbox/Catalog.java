@@ -17,8 +17,9 @@ final class Catalog {
     static final String HEALTH_SERVICE="com.samsung.android.swsportplugin";
     static final String MONITOR="com.samsung.android.shealthmonitor";
     static final String SMART_SWITCH="com.sec.android.easyMover";
-    static final List<String> REQUIRED=Collections.unmodifiableList(Arrays.asList(HEALTH, WEAR, OS, HEALTH_SERVICE));
-    static final List<String> OPTIONAL=Collections.unmodifiableList(Arrays.asList(MONITOR, SMART_SWITCH));
+    static final String SAMSUNG_PAY="com.samsung.android.samsungpay.gear";
+    static final List<String> REQUIRED=Collections.unmodifiableList(Arrays.asList(HEALTH, WEAR, OS));
+    static final List<String> OPTIONAL=Collections.unmodifiableList(Arrays.asList(HEALTH_SERVICE, MONITOR, SMART_SWITCH, SAMSUNG_PAY));
     static final List<String> OLD_PLUGINS=Arrays.asList("com.samsung.android.waterplugin", "com.samsung.android.heartplugin",
             "com.samsung.android.gearnplugin", "com.samsung.android.gearpplugin", "com.samsung.android.geargplugin");
     static final String WEAR_CERT="34DF0E7A9F1CF1892E45C056B4973CD81CCF148A4050D11AEA4AC5A65F900A42";
@@ -34,6 +35,7 @@ final class Catalog {
         if(HEALTH_SERVICE.equals(id)) return "健康服务";
         if(MONITOR.equals(id)) return "健康监测器";
         if(SMART_SWITCH.equals(id)) return "S换机助手";
+        if(SAMSUNG_PAY.equals(id)) return "三星智能卡";
         return id;
     }
     static boolean plugin(String id) {

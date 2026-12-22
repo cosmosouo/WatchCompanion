@@ -470,6 +470,7 @@ public final class MainActivity extends Activity {
         if (Catalog.WEAR.equals(id)) return R.drawable.ic_watch;
         if (Catalog.HEALTH.equals(id) || Catalog.MONITOR.equals(id) || Catalog.HEALTH_SERVICE.equals(id)) return R.drawable.ic_heart;
         if (Catalog.SMART_SWITCH.equals(id)) return R.drawable.ic_update;
+        if (Catalog.SAMSUNG_PAY.equals(id)) return R.drawable.ic_card;
         if (Catalog.OS.equals(id)) return R.drawable.ic_layers;
         return R.drawable.ic_plugin;
     }
@@ -483,6 +484,7 @@ public final class MainActivity extends Activity {
         if (Catalog.HEALTH_SERVICE.equals(id)) return "三星健康配套服务";
         if (Catalog.MONITOR.equals(id)) return "健康监测（依机型与地区）";
         if (Catalog.SMART_SWITCH.equals(id)) return "换机数据迁移";
+        if (Catalog.SAMSUNG_PAY.equals(id)) return "手表交通卡与门禁卡";
         return "型号插件";
     }
     private enum AppAction {

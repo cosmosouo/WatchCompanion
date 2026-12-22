@@ -8,8 +8,8 @@ android {
         applicationId 'cn.watchcompanion.toolbox'
         minSdk 28
         targetSdk 34
-        versionCode 8
-        versionName '1.5.0'
+        versionCode 9
+        versionName '1.5.1'
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
     testOptions { unitTests.includeAndroidResources = true }

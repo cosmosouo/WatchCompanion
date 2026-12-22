@@ -247,24 +247,66 @@ final class GalaxyStore {
     }
 
     private Catalog.Release product(String id, long installedCode) throws IOException {
-        Map<String,String> search = fields("keyword", id, "startNum", "1", "endNum", "20", "alignOrder", "bestMatch",
-                "imgWidth", "135", "imgHeight", "135", "contentType", "all", "storeContentType", "Apps",
-                "status", "0", "qlDomainCode", "sa", "qlDeviceType", "phone", "qlInputMethod", "", "runestoneYn", "N");
-        Map<String,String> item = selectProduct(id, call("2040", "searchProductListEx2Notc", search));
-        String product = value(item, "productID");
-        Map<String,String> main = detail(id, product);
+        Map<String,String> item = searchByKeyword(id, id);
+        Map<String,String> main;
+        String product;
+        if (item != null) {
+            product = value(item, "productID");
+            main = detail(id, product);
+        } else {
+            // Galaxy Store 2040 search indexes display names rather than package names for several
+            // Samsung first-party apps (e.g., Samsung Health, Health Service, Samsung Pay Watch).
+            // Query 2290 directly by GUID first; fall back to searching by the localized app title.
+            main = detailByGuid(id);
+            if (main != null) {
+                item = Collections.emptyMap();
+                product = value(main, "productID");
+            } else {
+                String title = Catalog.title(id);
+                if (!title.isEmpty() && !title.equals(id)) {
+                    item = searchByKeyword(id, title);
+                }
+                if (item == null) throw new IOException("三星商店未返回适配此设备的同包名商品");
+                product = value(item, "productID");
+                main = detail(id, product);
+            }
+        }
+        if (product.isEmpty()) throw new IOException("三星商店未返回适配此设备的同包名商品");
         Map<String,String> metadata = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         metadata.putAll(item); main.forEach((key, val) -> { if (!val.isEmpty()) metadata.put(key, val); });
         String name = value(metadata, "version", "versionName");
         long code = number(metadata, "versionCode");
         if (name.isEmpty() && code <= 0) throw new IOException("三星未返回该应用的版本");
         String price = value(metadata, "sellingPrice", "price");
-        boolean partner = "1".equals(value(item, "linkProductYn"));
+        boolean partner = "1".equals(value(metadata, "linkProductYn"));
         if (!installable(main) || (partner && region != Region.CHINA) || ((partner || installedCode <= 0) && !freeProduct(price))) {
             return Catalog.Release.listing(name, code);
         }
         return Catalog.Release.onDownload(name, code, number(metadata, "realContentSize", "realContentsSize", "contentsSize"), () ->
-                download(id, product, partner, value(item, "usedApi", "lastInterfaceName"), installedCode, name, code));
+                download(id, product, partner, value(metadata, "usedApi", "lastInterfaceName"), installedCode, name, code));
+    }
+    private Map<String,String> searchByKeyword(String id, String keyword) throws IOException {
+        Map<String,String> search = fields("keyword", keyword, "startNum", "1", "endNum", "20", "alignOrder", "bestMatch",
+                "imgWidth", "135", "imgHeight", "135", "contentType", "all", "storeContentType", "Apps",
+                "status", "0", "qlDomainCode", "sa", "qlDeviceType", "phone", "qlInputMethod", "", "runestoneYn", "N");
+        List<Map<String,String>> rows = call("2040", "searchProductListEx2Notc", search);
+        boolean filteredByDevice = false;
+        for (Map<String,String> row : rows) {
+            if (id.equals(value(row, "GUID", "packageName")) && samePackage(row, id) && !value(row, "productID").isEmpty()) {
+                if (installable(row)) return row;
+                filteredByDevice = true;
+            }
+        }
+        if (filteredByDevice) throw new IOException("三星商店未返回适配此设备的同包名商品");
+        return null;
+    }
+    private Map<String,String> detailByGuid(String id) {
+        try {
+            Map<String,String> row = detail(id, "");
+            return !value(row, "productID").isEmpty() ? row : null;
+        } catch (IOException ignored) {
+            return null;
+        }
     }
     static Map<String,String> selectProduct(String id, List<Map<String,String>> rows) throws IOException {
         for (Map<String,String> row : rows) {
@@ -285,7 +327,7 @@ final class GalaxyStore {
                 "productImgWidth", "135", "productImgHeight", "135", "lkAppIncludedYN", "Y", "predeployed", "0", "triggeredFrom", "detail"));
         for (Map<String,String> row : rows) {
             String guid = value(row, "GUID", "packageName"), sku = value(row, "productID");
-            if ((!guid.isEmpty() || !sku.isEmpty()) && samePackage(row, id) && (sku.isEmpty() || product.equals(sku))) return row;
+            if ((!guid.isEmpty() || !sku.isEmpty()) && samePackage(row, id) && (product.isEmpty() || sku.isEmpty() || product.equals(sku))) return row;
         }
         throw new IOException("三星商品详情与所选应用不匹配");
     }
