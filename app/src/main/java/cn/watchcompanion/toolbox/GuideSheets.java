@@ -3,8 +3,10 @@ package cn.watchcompanion.toolbox;
 import android.content.Intent;
 import android.provider.Settings;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 import cn.watchcompanion.toolbox.ui.DesignTokens;
 import cn.watchcompanion.toolbox.ui.UiOverlays;
+import java.util.List;
 
 /** Pure UI renderer for the pairing, recovery, background keep-alive, and sync guide sheets. */
 final class GuideSheets {
@@ -18,6 +20,14 @@ final class GuideSheets {
         void openIntent(Intent intent);
         void openAppDetails(String id);
         void openAppDownload(String id);
+        boolean isXiaomiOrHyperOs();
+        boolean hasHyperOsBackups();
+        List<KeepAliveEngine.PackageStatus> keepAliveStatuses();
+        void refreshKeepAliveStatus(boolean queryRoot);
+        void runShizukuKeepAlive();
+        void runHyperOsRootNoRestrict();
+        void runHyperOsRootRestore();
+        void runShizukuForceStop();
     }
 
     private final Host host;
@@ -33,7 +43,7 @@ final class GuideSheets {
         page.addView(guide);
         u.linkRow(guide, R.drawable.ic_watch, "首次配对手表", "连接手表，处理“无法设置您的手表”", this::pairingSheet);
         u.insetRule(guide, DesignTokens.SPACE_4);
-        u.linkRow(guide, R.drawable.ic_shield, "四个组件的后台保活", "检查权限、电池限制、自启动和多任务锁定", this::backgroundSheet);
+        u.linkRow(guide, R.drawable.ic_shield, "四个组件的后台保活", "一键保活、HyperOS 省电策略与冻结状态检测", this::backgroundSheet);
         u.insetRule(guide, DesignTokens.SPACE_4);
         u.linkRow(guide, R.drawable.ic_heart, "检查同步状态", "核对手表电量、健康数据和账号同步", this::syncSheet);
     }
@@ -54,6 +64,7 @@ final class GuideSheets {
         sheet.step("2. 取消旧蓝牙配对", "在手机蓝牙设置里取消这只手表的配对。如果手表已越过初始界面且无法重新进入配对，先备份需要保留的数据，再在手表上恢复出厂设置。重置会清除手表数据。");
         u.linkRow(sheet.body, R.drawable.ic_sliders, "打开蓝牙设置", "", () -> host.openIntent(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)));
         sheet.step("3. 逐一强行停止三个组件", "在应用详情中分别强行停止 Wear OS 中国版、三星智能穿戴和这只手表的 Watch Manager。只停止 Wear OS 可能让旧插件进程继续运行。");
+        sheet.action(R.drawable.ic_shield, u.tr("Shizuku 一键强行停止三个组件"), "免 Root 批量结束配对组件进程", host::runShizukuForceStop);
         componentSettings(sheet, false);
         sheet.step("4. 重新连接", "从三星智能穿戴重新搜索手表，按向导完成连接。");
         sheet.action(R.drawable.ic_watch, "重新打开三星智能穿戴", "", host::openWear);
@@ -63,6 +74,7 @@ final class GuideSheets {
     void backgroundSheet() {
         CompanionUi u = host.ui();
         UiOverlays.BottomSheet sheet = u.sheet("四个组件的后台保活");
+        drawKeepAliveAutomationCard(sheet);
         sheet.step("找到这四个组件", "在应用管理中显示系统或隐藏应用，搜索 Wear、Watch 或三星。逐个检查 Wear OS 中国版、三星智能穿戴、对应的 Watch Manager 和三星健康。");
         sheet.step("识别型号插件", "Watch4、Watch7 可搜索 Galaxy Watch4 Manager、Galaxy Watch7 Manager。Watch8 / Watch9 可搜索统一插件 watchuniteplugin。以配对向导实际安装的插件为准。");
         componentSettings(sheet, true);
@@ -72,6 +84,93 @@ final class GuideSheets {
         u.linkRow(sheet.body, R.drawable.ic_sliders, "打开电池优化设置", "", () -> host.openIntent(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)));
         sheet.step("锁定最近任务", "打开最近任务列表，锁定三星智能穿戴和三星健康。锁定入口因手机系统而异，通常在任务卡片菜单里。");
         host.showSheet(sheet, this::backgroundSheet);
+    }
+
+    private void drawKeepAliveAutomationCard(UiOverlays.BottomSheet sheet) {
+        CompanionUi u = host.ui();
+        boolean xiaomi = host.isXiaomiOrHyperOs();
+        LinearLayout card = u.controls.card(u.subtle, u.border, DesignTokens.SPACE_4, DesignTokens.SPACE_4);
+        sheet.body.addView(card, CompanionUi.MATCH, CompanionUi.WRAP);
+        card.addView(u.type(u.tr("一键保活与实时状态"), 16, u.ink, 650));
+        u.gap(card, DesignTokens.SPACE_1);
+        String intro = xiaomi
+                ? "支持免 Root 通过 Shizuku 一键配置通用保活，或通过 Root 备份并设置 HyperOS 省电策略为「无限制」与检测进程冻结状态。"
+                : "支持免 Root 通过 Shizuku 一键加入电池白名单、允许后台运行并设为活跃分组。";
+        card.addView(u.type(intro, 13, u.muted, 400));
+
+        List<KeepAliveEngine.PackageStatus> statuses = host.keepAliveStatuses();
+        if (statuses.isEmpty()) {
+            u.gap(card, DesignTokens.SPACE_3);
+            card.addView(u.type("未检测到已安装的配对组件，请先在应用更新页安装配套应用。", 13, u.tertiary, 400));
+        } else {
+            u.gap(card, DesignTokens.SPACE_3);
+            for (int i = 0; i < statuses.size(); i++) {
+                if (i > 0) u.rule(card);
+                KeepAliveEngine.PackageStatus item = statuses.get(i);
+                LinearLayout row = u.column();
+                row.setMinimumHeight(u.dp(DesignTokens.TOUCH_MIN));
+                u.pad(row, DesignTokens.SPACE_2, DesignTokens.SPACE_2);
+                u.tappable(row, u.subtle, DesignTokens.RADIUS_CONTROL, () -> host.openAppDetails(item.packageName));
+                card.addView(row, CompanionUi.MATCH, CompanionUi.WRAP);
+                row.addView(u.type(item.title, 14, u.ink, 600));
+                u.gap(row, DesignTokens.SPACE_1);
+                TextView batteryPill = u.controls.statusPill(
+                        item.batteryWhitelisted ? "电池优化：已白名单" : "电池优化：受系统限制",
+                        item.batteryWhitelisted ? u.good : u.warning,
+                        item.batteryWhitelisted ? u.goodSoft : u.warningSoft);
+                row.addView(batteryPill, CompanionUi.WRAP, CompanionUi.WRAP);
+                if (!item.powerKeeperPolicy.isEmpty()) {
+                    u.gap(row, DesignTokens.SPACE_1);
+                    boolean noRestrict = KeepAliveEngine.POLICY_NO_RESTRICT.equals(item.powerKeeperPolicy);
+                    TextView policyPill = u.controls.statusPill(
+                            "HyperOS 省电：" + item.policyLabel(),
+                            noRestrict ? u.good : u.warning,
+                            noRestrict ? u.goodSoft : u.warningSoft);
+                    row.addView(policyPill, CompanionUi.WRAP, CompanionUi.WRAP);
+                }
+                if (item.freezeState != KeepAliveEngine.FreezeState.UNKNOWN) {
+                    u.gap(row, DesignTokens.SPACE_1);
+                    int fg = item.freezeState == KeepAliveEngine.FreezeState.FROZEN ? u.danger
+                            : (item.freezeState == KeepAliveEngine.FreezeState.ACTIVE ? u.good : u.muted);
+                    int bg = item.freezeState == KeepAliveEngine.FreezeState.FROZEN ? u.dangerSoft
+                            : (item.freezeState == KeepAliveEngine.FreezeState.ACTIVE ? u.goodSoft : u.surface);
+                    TextView freezePill = u.controls.statusPill("进程状态：" + item.freezeLabel(), fg, bg);
+                    row.addView(freezePill, CompanionUi.WRAP, CompanionUi.WRAP);
+                }
+            }
+        }
+
+        u.gap(card, DesignTokens.SPACE_3);
+        card.addView(u.button(u.tr("Shizuku 一键通用保活"), R.drawable.ic_shield, true, () -> {
+            sheet.dialog.dismiss();
+            host.runShizukuKeepAlive();
+        }), CompanionUi.MATCH, CompanionUi.WRAP);
+        if (xiaomi) {
+            u.gap(card, DesignTokens.SPACE_2);
+            card.addView(u.button(u.tr("HyperOS Root 一键设「无限制」"), R.drawable.ic_sliders, false, () -> {
+                sheet.dialog.dismiss();
+                host.runHyperOsRootNoRestrict();
+            }), CompanionUi.MATCH, CompanionUi.WRAP);
+            u.gap(card, DesignTokens.SPACE_2);
+            card.addView(u.controls.ghostButton(u.tr("刷新状态（Root 冻结检测）"), R.drawable.ic_update, () -> {
+                sheet.dialog.dismiss();
+                host.refreshKeepAliveStatus(true);
+            }), CompanionUi.MATCH, CompanionUi.WRAP);
+            if (host.hasHyperOsBackups()) {
+                u.gap(card, DesignTokens.SPACE_2);
+                card.addView(u.controls.ghostButton(u.tr("恢复原省电策略"), R.drawable.ic_history, () -> {
+                    sheet.dialog.dismiss();
+                    host.runHyperOsRootRestore();
+                }), CompanionUi.MATCH, CompanionUi.WRAP);
+            }
+        } else {
+            u.gap(card, DesignTokens.SPACE_2);
+            card.addView(u.controls.ghostButton(u.tr("刷新电池白名单状态"), R.drawable.ic_update, () -> {
+                sheet.dialog.dismiss();
+                host.refreshKeepAliveStatus(false);
+            }), CompanionUi.MATCH, CompanionUi.WRAP);
+        }
+        u.gap(sheet.body, DesignTokens.SPACE_3);
     }
 
     void syncSheet() {

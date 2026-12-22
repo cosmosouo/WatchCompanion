@@ -79,7 +79,7 @@ public final class UiChrome {
     }
 
     public static LinearLayout topBar(UiControls c, Runnable onAppearance) {
-        return topBar(c, "手表配对助手", "外观设置", "设置", onAppearance, null);
+        return topBar(c, "星表互联", "外观设置", "设置", onAppearance, null);
     }
 
     public static LinearLayout topBar(UiControls c, String appTitle, String appearanceDesc, String settingsDesc,
@@ -92,8 +92,8 @@ public final class UiChrome {
         c.weight(header, c.text(appTitle, 16, t.textPrimary, 650));
         if (onSettings != null) {
             header.addView(
-                    c.iconButton(R.drawable.ic_settings, settingsDesc, onSettings),
-                    t.dp(DesignTokens.TOUCH_MIN),
+                    c.textAction(settingsDesc, onSettings),
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
                     t.dp(DesignTokens.TOUCH_MIN)
             );
         }

@@ -41,7 +41,7 @@ final class ThemeSheet {
         u.gap(previewRow, DesignTokens.SPACE_3);
         LinearLayout previewText = u.column();
         u.weight(previewRow, previewText);
-        previewText.addView(u.type(u.tr("手表配对助手"), 14, u.ink, 650));
+        previewText.addView(u.type(u.tr("星表互联"), 14, u.ink, 650));
         String specTag = config.source == ThemeConfig.ColorSource.DEFAULT
                 ? (config.amoledDark ? "Default · AMOLED" : "Default")
                 : config.paletteStyle.labelZh + " · " + config.colorSpec.labelZh;

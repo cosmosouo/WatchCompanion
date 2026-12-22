@@ -25,6 +25,7 @@
         <package android:name="com.samsung.wearable.watchuniteplugin" />
         <package android:name="moe.shizuku.privileged.api" />
         <package android:name="com.rosan.dhizuku" />
+        <package android:name="com.miui.powerkeeper" />
         <intent><action android:name="android.service.notification.NotificationListenerService" /></intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
@@ -35,7 +36,7 @@
             <data android:mimeType="application/vnd.android.package-archive" />
         </intent>
     </queries>
-    <application android:label="手表配对助手" android:icon="@drawable/watch_icon" android:roundIcon="@drawable/watch_icon" android:theme="@style/AppTheme" android:allowBackup="false" android:usesCleartextTraffic="false" android:supportsRtl="true">
+    <application android:label="星表互联" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:theme="@style/AppTheme" android:allowBackup="false" android:usesCleartextTraffic="false" android:supportsRtl="true">
         <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode|fontScale">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
         </activity>

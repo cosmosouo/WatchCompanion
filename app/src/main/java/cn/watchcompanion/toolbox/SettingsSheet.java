@@ -42,11 +42,12 @@ final class SettingsSheet {
         final int iconRes;
         final boolean isToggle;
         final boolean checked;
+        final boolean searchOnly;
         final Runnable onClick;
         final android.widget.CompoundButton.OnCheckedChangeListener onToggle;
 
         private SearchItem(String group, String title, String summary, String keywords, int iconRes,
-                           boolean isToggle, boolean checked, Runnable onClick,
+                           boolean isToggle, boolean checked, boolean searchOnly, Runnable onClick,
                            android.widget.CompoundButton.OnCheckedChangeListener onToggle) {
             this.group = group;
             this.title = title;
@@ -55,21 +56,31 @@ final class SettingsSheet {
             this.iconRes = iconRes;
             this.isToggle = isToggle;
             this.checked = checked;
+            this.searchOnly = searchOnly;
             this.onClick = onClick;
             this.onToggle = onToggle;
         }
 
         static SearchItem toggle(String group, String title, String summary, String keywords,
                                  boolean checked, android.widget.CompoundButton.OnCheckedChangeListener onToggle) {
-            return new SearchItem(group, title, summary, keywords, 0, true, checked, null, onToggle);
+            return new SearchItem(group, title, summary, keywords, 0, true, checked, false, null, onToggle);
+        }
+
+        static SearchItem searchOnlyToggle(String group, String title, String summary, String keywords,
+                                           boolean checked, android.widget.CompoundButton.OnCheckedChangeListener onToggle) {
+            return new SearchItem(group, title, summary, keywords, 0, true, checked, true, null, onToggle);
         }
 
         static SearchItem link(String group, String title, String summary, String keywords, int iconRes, Runnable onClick) {
-            return new SearchItem(group, title, summary, keywords, iconRes, false, false, onClick, null);
+            return new SearchItem(group, title, summary, keywords, iconRes, false, false, false, onClick, null);
+        }
+
+        static SearchItem searchOnlyLink(String group, String title, String summary, String keywords, int iconRes, Runnable onClick) {
+            return new SearchItem(group, title, summary, keywords, iconRes, false, false, true, onClick, null);
         }
 
         boolean matches(String query) {
-            if (query == null || query.trim().isEmpty()) return true;
+            if (query == null || query.trim().isEmpty()) return !searchOnly;
             String needle = query.trim().toLowerCase(Locale.ROOT);
             return title.toLowerCase(Locale.ROOT).contains(needle)
                     || summary.toLowerCase(Locale.ROOT).contains(needle)
@@ -91,6 +102,7 @@ final class SettingsSheet {
         String gNet = u.tr("下载与网络");
         String gInstall = u.tr("安装器");
         String gLook = u.tr("外观与语言");
+        String gLang = u.tr("语言");
         String gQuick = u.tr("快捷入口");
 
         List<SearchItem> items = new ArrayList<>();
@@ -111,6 +123,14 @@ final class SettingsSheet {
                 (v, on) -> { net.setOnlyUnmeteredEnabled(on); host.onSettingsChanged(); }
         ));
         items.add(SearchItem.link(
+                gLang,
+                u.tr("应用语言"),
+                savedLang.label(u.language),
+                "语言 简体 繁体 台湾 香港 english locale language zh en",
+                R.drawable.ic_globe,
+                () -> { sheet.dialog.dismiss(); showLanguageSheet(host); }
+        ));
+        items.add(SearchItem.searchOnlyLink(
                 gNet,
                 u.tr("更新源"),
                 store.label + (store == Catalog.Store.GALAXY && GalaxyStore.Region.saved(u.activity) == GalaxyStore.Region.GLOBAL ? "（国际区）" : ""),
@@ -118,7 +138,7 @@ final class SettingsSheet {
                 R.drawable.ic_layers,
                 () -> { sheet.dialog.dismiss(); host.openStoreSheet(); }
         ));
-        items.add(SearchItem.toggle(
+        items.add(SearchItem.searchOnlyToggle(
                 gNet,
                 "自动尝试 Aptoide",
                 "三大主商店无合适包时自动尝试 Aptoide",
@@ -126,7 +146,7 @@ final class SettingsSheet {
                 apps.prefs.getBoolean(AptoideStore.AUTO, false),
                 (v, on) -> { apps.prefs.edit().putBoolean(AptoideStore.AUTO, on).apply(); host.onSettingsChanged(); }
         ));
-        items.add(SearchItem.toggle(
+        items.add(SearchItem.searchOnlyToggle(
                 gNet,
                 "三星商店使用国际区",
                 "通过 2300/countrySearchEx 发现并使用国际区节点",
@@ -137,7 +157,7 @@ final class SettingsSheet {
                     host.onSettingsChanged();
                 }
         ));
-        items.add(SearchItem.link(
+        items.add(SearchItem.searchOnlyLink(
                 gInstall,
                 u.tr("安装器设置"),
                 u.tr(installerMode.labelZh) + " · " + InstallerEngine.modeStatus(u.activity, installerMode),
@@ -145,7 +165,7 @@ final class SettingsSheet {
                 R.drawable.ic_shield,
                 () -> { sheet.dialog.dismiss(); host.openInstallerSheet(); }
         ));
-        items.add(SearchItem.link(
+        items.add(SearchItem.searchOnlyLink(
                 gLook,
                 u.tr("主题自定义"),
                 (theme.amoledDark ? "AMOLED · " : "") + theme.paletteStyle.labelZh + " · " + theme.colorSpec.labelZh,
@@ -153,7 +173,7 @@ final class SettingsSheet {
                 u.dark ? R.drawable.ic_moon : R.drawable.ic_sun,
                 () -> { sheet.dialog.dismiss(); host.openThemeSheet(); }
         ));
-        items.add(SearchItem.toggle(
+        items.add(SearchItem.searchOnlyToggle(
                 gLook,
                 u.tr("AMOLED 纯黑"),
                 "深色模式下启用 #000000 纯黑背景",
@@ -163,18 +183,10 @@ final class SettingsSheet {
                     theme.withAmoledDark(on).save(u.activity);
                     sheet.dialog.dismiss();
                     host.onSettingsChanged();
-                    show(host, "");
+                    show(host, "amoled");
                 }
         ));
-        items.add(SearchItem.link(
-                gLook,
-                u.tr("应用语言"),
-                savedLang.label(u.language),
-                "语言 简体 繁体 台湾 香港 english locale language zh en",
-                R.drawable.ic_globe,
-                () -> { sheet.dialog.dismiss(); showLanguageSheet(host); }
-        ));
-        items.add(SearchItem.link(
+        items.add(SearchItem.searchOnlyLink(
                 gQuick,
                 u.tr("历史版本回退"),
                 HistoryCatalog.Source.saved(u.activity).label + " · 按版本追溯并下载历史 APK",
@@ -182,7 +194,7 @@ final class SettingsSheet {
                 R.drawable.ic_history,
                 () -> { sheet.dialog.dismiss(); host.openHistoryPicker(); }
         ));
-        items.add(SearchItem.link(
+        items.add(SearchItem.searchOnlyLink(
                 gQuick,
                 "首次配对手表",
                 "查看蓝牙清理与重新配对步骤",
@@ -190,7 +202,7 @@ final class SettingsSheet {
                 R.drawable.ic_watch,
                 () -> { sheet.dialog.dismiss(); host.openPairingGuide(); }
         ));
-        items.add(SearchItem.link(
+        items.add(SearchItem.searchOnlyLink(
                 gQuick,
                 "四个组件的后台保活",
                 "电池优化与后台权限快捷入口",
@@ -198,7 +210,7 @@ final class SettingsSheet {
                 R.drawable.ic_sliders,
                 () -> { sheet.dialog.dismiss(); host.openBackgroundGuide(); }
         ));
-        items.add(SearchItem.link(
+        items.add(SearchItem.searchOnlyLink(
                 gQuick,
                 "检查同步状态",
                 "核对手表电量与三星健康同步状态",
@@ -206,7 +218,7 @@ final class SettingsSheet {
                 R.drawable.ic_heart,
                 () -> { sheet.dialog.dismiss(); host.openSyncGuide(); }
         ));
-        items.add(SearchItem.link(
+        items.add(SearchItem.searchOnlyLink(
                 gQuick,
                 u.tr("权限设置"),
                 "进入 Shizuku 批量授权与配对指引页",

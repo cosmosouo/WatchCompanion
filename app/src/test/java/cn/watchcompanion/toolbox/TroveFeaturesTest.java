@@ -371,6 +371,13 @@ public class TroveFeaturesTest {
         View settingsView = dialog();
         EditText search = (EditText) find(settingsView, "搜索设置");
         assertNotNull(search);
+        assertNotNull(find(settingsView, "流量下载提醒"));
+        assertNotNull(find(settingsView, "仅非计费网络下载"));
+        assertNotNull(find(settingsView, "应用语言"));
+        assertNull(find(settingsView, "更新源"));
+        assertNull(find(settingsView, "安装器设置"));
+        assertNull(find(settingsView, "主题自定义"));
+        assertNull(find(settingsView, "首次配对手表"));
 
         search.setText("流量");
         shadowOf(Looper.getMainLooper()).idle();
@@ -411,8 +418,9 @@ public class TroveFeaturesTest {
         assertNotNull(find(detail, "历史版本回退"));
         click(detail, "关闭");
 
-        Drawable icon = activity.getDrawable(R.drawable.watch_icon);
+        Drawable icon = activity.getDrawable(R.mipmap.ic_launcher);
         assertTrue("Launcher icon should be an AdaptiveIconDrawable to prevent launcher white borders",
                 icon instanceof AdaptiveIconDrawable);
+        assertTrue(activity.getDrawable(R.mipmap.ic_launcher_round) instanceof AdaptiveIconDrawable);
     }
 }

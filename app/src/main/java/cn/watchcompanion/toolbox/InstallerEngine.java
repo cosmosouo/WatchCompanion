@@ -346,7 +346,7 @@ final class InstallerEngine {
                 }
             });
             if (!latch.await(20, TimeUnit.SECONDS) || grant.get() != PackageManager.PERMISSION_GRANTED) {
-                throw new IOException("Dhizuku 未授权，请在 Dhizuku 中允许手表配对助手后重试");
+                throw new IOException("Dhizuku 未授权，请在 Dhizuku 中允许星表互联后重试");
             }
         }
         String owner = Dhizuku.getOwnerPackageName();

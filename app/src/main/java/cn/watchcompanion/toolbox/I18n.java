@@ -54,7 +54,7 @@ public final class I18n {
 
     static {
         // Format: {zh-TW, zh-HK, en} keyed by exact zh-CN string
-        put("手表配对助手", "手錶配對助手", "手錶配對助手", "Watch Companion");
+        put("星表互联", "星錶互聯", "星錶互聯", "Watch Companion");
         put("应用更新", "應用程式更新", "應用程式更新", "Updates");
         put("权限设置", "權限設定", "權限設定", "Permissions");
         put("设置", "設定", "設定", "Settings");
@@ -62,6 +62,7 @@ public final class I18n {
         put("外观设置", "外觀設定", "外觀設定", "Theme Settings");
         put("主题自定义", "主題自訂", "主題自訂", "Theme Customization");
         put("应用语言", "應用程式語言", "應用程式語言", "App Language");
+        put("语言", "語言", "語言", "Language");
         put("跟随系统", "跟隨系統", "跟隨系統", "Follow System");
         put("浅色", "淺色", "淺色", "Light");
         put("深色", "深色", "深色", "Dark");
@@ -153,6 +154,13 @@ public final class I18n {
         put("健康监测器", "健康監測器", "健康監測器", "Health Monitor");
         put("S换机助手", "S換機助手", "S換機助手", "Smart Switch");
         put("三星智能卡", "三星智慧卡", "三星智能卡", "Samsung Pay (Watch)");
+        put("一键保活与实时状态", "一鍵保活與即時狀態", "一鍵保活與即時狀態", "One-Click Keep-Alive & Status");
+        put("Shizuku 一键通用保活", "Shizuku 一鍵通用保活", "Shizuku 一鍵通用保活", "Shizuku One-Click Keep-Alive");
+        put("HyperOS Root 一键设「无限制」", "HyperOS Root 一鍵設「無限制」", "HyperOS Root 一鍵設「無限制」", "HyperOS Root Set No-Restrict");
+        put("刷新状态（Root 冻结检测）", "重新整理狀態（Root 凍結偵測）", "重新整理狀態（Root 凍結偵測）", "Refresh Status (Root Freeze Check)");
+        put("刷新电池白名单状态", "重新整理電池白名單狀態", "重新整理電池白名單狀態", "Refresh Battery Whitelist Status");
+        put("恢复原省电策略", "還原原省電策略", "還原原省電策略", "Restore Original Battery Policy");
+        put("Shizuku 一键强行停止三个组件", "Shizuku 一鍵強制停止三個元件", "Shizuku 一鍵強制停止三個組件", "Shizuku Force-Stop Companion Apps");
     }
 
     private I18n() {}

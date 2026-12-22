@@ -23,6 +23,7 @@ import rikka.shizuku.Shizuku;
 
 public final class MainActivity extends Activity {
     private static final int PICK=31, SOURCES=32, SHIZUKU=33;
+    private enum ShizukuTask { PERMISSIONS, KEEP_ALIVE, FORCE_STOP }
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService workers=Executors.newFixedThreadPool(3);
     private final Map<String,Catalog.Release> releases=new HashMap<>();
@@ -48,8 +49,10 @@ public final class MainActivity extends Activity {
     private boolean permissions, busy, waitingAuth, binding, executing, serviceAttached;
     private String pickId, workLabel=""; private AtomicBoolean cancellation;
     private Shizuku.UserServiceArgs serviceArgs;
-    private List<String> accessSelection; private boolean accessMirror;
+    private ShizukuTask pendingShizukuTask = ShizukuTask.PERMISSIONS;
+    private List<String> accessSelection; private boolean accessMirror; private boolean accessKeepAlive;
     private EnumSet<PermissionRules.Extra> accessExtras;
+    private List<KeepAliveEngine.PackageStatus> keepAliveStatuses = Collections.emptyList();
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved); apps=new Apps(this); transfers=new Transfers(apps);
@@ -108,9 +111,17 @@ public final class MainActivity extends Activity {
             @Override public void openIntent(Intent intent) { go(intent); }
             @Override public void openAppDetails(String id) { details(id); }
             @Override public void openAppDownload(String id) { switchPage(false); appSheet(id); }
+            @Override public boolean isXiaomiOrHyperOs() { return KeepAliveEngine.isXiaomiOrHyperOs(MainActivity.this); }
+            @Override public boolean hasHyperOsBackups() { return KeepAliveEngine.hasBackups(MainActivity.this); }
+            @Override public List<KeepAliveEngine.PackageStatus> keepAliveStatuses() { return currentKeepAliveStatuses(); }
+            @Override public void refreshKeepAliveStatus(boolean queryRoot) { MainActivity.this.refreshKeepAliveStatus(queryRoot); }
+            @Override public void runShizukuKeepAlive() { MainActivity.this.startShizukuKeepAlive(); }
+            @Override public void runHyperOsRootNoRestrict() { MainActivity.this.confirmHyperOsRootNoRestrict(); }
+            @Override public void runHyperOsRootRestore() { MainActivity.this.confirmHyperOsRootRestore(); }
+            @Override public void runShizukuForceStop() { MainActivity.this.startShizukuForceStop(); }
         });
         permissions=saved!=null && saved.getBoolean("permissions"); pickId=saved==null?null:saved.getString("pickId");
-        serviceArgs=new Shizuku.UserServiceArgs(new ComponentName(this,PermissionService.class)).daemon(false).processNameSuffix("watch_permissions").version(1);
+        serviceArgs=new Shizuku.UserServiceArgs(new ComponentName(this,PermissionService.class)).daemon(false).processNameSuffix("watch_permissions").version(2);
         Shizuku.addBinderReceivedListenerSticky(binderReady); Shizuku.addBinderDeadListener(binderLost);
         Shizuku.addRequestPermissionResultListener(permissionResult);
         render();
@@ -270,7 +281,7 @@ public final class MainActivity extends Activity {
         setContentView(root);
 
         int width = u.tokens.contentWidthPx();
-        root.addView(UiChrome.topBar(u.controls, u.tr("手表配对助手"), u.tr("外观设置"), u.tr("设置"),
+        root.addView(UiChrome.topBar(u.controls, u.tr("星表互联"), u.tr("外观设置"), u.tr("设置"),
                 this::appearanceSheet, this::settingsSheet), width, CompanionUi.WRAP);
         if (busy) drawProgress(root, width); else { progress = null; meter = null; }
 
@@ -1040,6 +1051,8 @@ public final class MainActivity extends Activity {
         accessSwitch(settings, "电话状态与通讯录", "用于手表来电和联系人同步，仅配置所选组件声明的权限。", PermissionRules.Extra.CALLS.key);
         u.rule(settings);
         accessSwitch(settings, "身体传感器", "需要读取传感器时，为所选组件配置其声明的身体传感器权限。", PermissionRules.Extra.SENSORS.key);
+        u.rule(settings);
+        accessSwitch(settings, "同步配置通用后台保活", "为所选组件加入电池白名单、允许后台运行并设为活跃分组。", "keepAlive", true);
         u.gap(settings, DesignTokens.SPACE_3);
         grantButton = u.button("一键配置权限", R.drawable.ic_shield, true, this::startAccess);
         settings.addView(grantButton, CompanionUi.MATCH, CompanionUi.WRAP);
@@ -1065,10 +1078,13 @@ public final class MainActivity extends Activity {
         }
     }
     private void accessSwitch(LinearLayout settings, String label, String explanation, String key) {
+        accessSwitch(settings, label, explanation, key, false);
+    }
+    private void accessSwitch(LinearLayout settings, String label, String explanation, String key, boolean defaultValue) {
         u.gap(settings, DesignTokens.SPACE_1);
         Switch choice = u.controls.styledSwitch(
                 label,
-                apps.prefs.getBoolean(key, false),
+                apps.prefs.getBoolean(key, defaultValue),
                 (view, on) -> apps.prefs.edit().putBoolean(key, on).apply()
         );
         settings.addView(choice, CompanionUi.MATCH, CompanionUi.WRAP);
@@ -1112,18 +1128,177 @@ public final class MainActivity extends Activity {
     private final Shizuku.OnBinderDeadListener binderLost=()->ui(()->{if(binding&&!executing){unbindFailed("Shizuku 已停止，请重新启动");}else render();});
     private final Shizuku.OnRequestPermissionResultListener permissionResult=(request,result)->ui(()->{
         if(request!=SHIZUKU || !waitingAuth)return;waitingAuth=false;
-        if(result==PackageManager.PERMISSION_GRANTED)bindServiceForAccess();else {render();message("Shizuku 未授权","请在 Shizuku 的已授权应用页面允许手表配对助手，然后再次配置。");}});
+        if(result==PackageManager.PERMISSION_GRANTED)bindServiceForAccess();else {render();message("Shizuku 未授权","请在 Shizuku 的已授权应用页面允许星表互联，然后再次配置。");}});
     private void startAccess(){
         if(!free())return;accessSelection=new ArrayList<>();
         for(String id:apps.ids())if(apps.trusted(apps.installed(id)) && apps.prefs.getBoolean("selected."+id,true))accessSelection.add(id);
         if(accessSelection.isEmpty()){note("请先安装并选择至少一个签名已确认的应用");return;}
+        pendingShizukuTask=ShizukuTask.PERMISSIONS;
         accessMirror=apps.prefs.getBoolean("mirror",false);
+        accessKeepAlive=apps.prefs.getBoolean("keepAlive",true);
         accessExtras=EnumSet.noneOf(PermissionRules.Extra.class);
         for(PermissionRules.Extra option:PermissionRules.Extra.values()) if(apps.prefs.getBoolean(option.key,false)) accessExtras.add(option);
-        int state=shizuku();if(state<2){openShizuku();return;}
-        if(state==2){try{if(Shizuku.shouldShowRequestPermissionRationale()){openShizuku();return;}waitingAuth=true;render();Shizuku.requestPermission(SHIZUKU);}
-            catch(RuntimeException e){waitingAuth=false;render();message("授权请求失败",error(e));}return;}
+        launchShizukuService();
+    }
+    private void startShizukuKeepAlive() {
+        if (!free()) return;
+        List<String> targets = KeepAliveEngine.targetPackages(apps, true);
+        if (targets.isEmpty()) { note("未检测到已安装的配对组件，请先安装配套应用"); return; }
+        pendingShizukuTask = ShizukuTask.KEEP_ALIVE;
+        accessSelection = targets;
+        launchShizukuService();
+    }
+    private void startShizukuForceStop() {
+        if (!free()) return;
+        List<String> targets = KeepAliveEngine.targetPackages(apps, false);
+        if (targets.isEmpty()) { note("未检测到需要停止的配对组件"); return; }
+        pendingShizukuTask = ShizukuTask.FORCE_STOP;
+        accessSelection = targets;
+        launchShizukuService();
+    }
+    private void launchShizukuService() {
+        int state = shizuku();
+        if (state < 2) { openShizuku(); return; }
+        if (state == 2) {
+            try {
+                if (Shizuku.shouldShowRequestPermissionRationale()) { openShizuku(); return; }
+                waitingAuth = true; render(); Shizuku.requestPermission(SHIZUKU);
+            } catch (RuntimeException e) {
+                waitingAuth = false; render(); message("授权请求失败", error(e));
+            }
+            return;
+        }
         bindServiceForAccess();
+    }
+    private List<KeepAliveEngine.PackageStatus> currentKeepAliveStatuses() {
+        Map<String, KeepAliveEngine.PackageStatus> previous = new HashMap<>();
+        for (KeepAliveEngine.PackageStatus item : keepAliveStatuses) {
+            previous.put(item.packageName, item);
+        }
+        List<String> targets = KeepAliveEngine.targetPackages(apps, true);
+        List<KeepAliveEngine.PackageStatus> fresh = new ArrayList<>();
+        for (String pkg : targets) {
+            boolean whitelisted = KeepAliveEngine.isIgnoringBatteryOptimizations(this, pkg);
+            KeepAliveEngine.PackageStatus old = previous.get(pkg);
+            String policy = old == null ? "" : old.powerKeeperPolicy;
+            KeepAliveEngine.FreezeState freeze = old == null ? KeepAliveEngine.FreezeState.UNKNOWN : old.freezeState;
+            fresh.add(new KeepAliveEngine.PackageStatus(pkg, apps.title(pkg), true, whitelisted, policy, freeze));
+        }
+        keepAliveStatuses = fresh;
+        return fresh;
+    }
+    private void refreshKeepAliveStatus(boolean queryRoot) {
+        if (!free()) return;
+        if (!queryRoot) {
+            currentKeepAliveStatuses();
+            note("已刷新电池白名单状态");
+            guides.backgroundSheet();
+            return;
+        }
+        begin("正在检测 HyperOS 省电与冻结状态…", false);
+        workers.execute(() -> {
+            List<KeepAliveEngine.PackageStatus> result = null;
+            String failure = null;
+            try {
+                result = KeepAliveEngine.inspectStatus(getApplicationContext(), apps, true);
+            } catch (Exception e) {
+                failure = error(e);
+            }
+            final List<KeepAliveEngine.PackageStatus> updated = result;
+            final String err = failure;
+            ui(() -> {
+                finishWork();
+                if (updated != null) {
+                    keepAliveStatuses = updated;
+                    note("已刷新实时保活与冻结状态");
+                    guides.backgroundSheet();
+                } else {
+                    message("状态检测未完成", err);
+                }
+            });
+        });
+    }
+    private void confirmHyperOsRootNoRestrict() {
+        if (!free()) return;
+        List<String> targets = KeepAliveEngine.targetPackages(apps, true);
+        if (targets.isEmpty()) { note("未检测到已安装的配对组件，请先安装配套应用"); return; }
+        u.modal(u.tr("HyperOS Root 一键设「无限制」"),
+                        "将通过 Root 为已安装的 " + targets.size() + " 个手表配套组件备份原 HyperOS 省电策略，再统一设为「无限制」并配置 Android 后台白名单。随时可一键恢复原策略。")
+                .negative(u.tr("取消"), null)
+                .positive("立即执行", this::executeHyperOsRootNoRestrict)
+                .show();
+    }
+    private void executeHyperOsRootNoRestrict() {
+        if (!free()) return;
+        begin("正在配置 HyperOS 无限制策略…", false);
+        workers.execute(() -> {
+            String report = null;
+            String failure = null;
+            List<KeepAliveEngine.PackageStatus> updated = null;
+            try {
+                report = KeepAliveEngine.applyHyperOsRootNoRestrict(getApplicationContext(), apps);
+                try {
+                    updated = KeepAliveEngine.inspectStatus(getApplicationContext(), apps, true);
+                } catch (Exception ignored) {}
+            } catch (Exception e) {
+                failure = error(e);
+            }
+            final String resultText = report;
+            final String err = failure;
+            final List<KeepAliveEngine.PackageStatus> freshStatuses = updated;
+            ui(() -> {
+                if (freshStatuses != null) keepAliveStatuses = freshStatuses;
+                finishWork();
+                if (resultText != null) {
+                    apps.prefs.edit().putString("result", resultText).putLong("configured", System.currentTimeMillis()).apply();
+                    u.modal("HyperOS 无限制配置结果", resultText)
+                            .negative("查看状态", () -> guides.backgroundSheet())
+                            .positive("知道了", null)
+                            .show();
+                } else {
+                    message("HyperOS 策略配置未完成", err);
+                }
+            });
+        });
+    }
+    private void confirmHyperOsRootRestore() {
+        if (!free()) return;
+        u.modal(u.tr("恢复原省电策略"), "将通过 Root 把已备份的组件恢复为修改前的 HyperOS 省电策略并回读核验。")
+                .negative(u.tr("取消"), null)
+                .positive("确认恢复", this::executeHyperOsRootRestore)
+                .show();
+    }
+    private void executeHyperOsRootRestore() {
+        if (!free()) return;
+        begin("正在恢复原 HyperOS 省电策略…", false);
+        workers.execute(() -> {
+            String report = null;
+            String failure = null;
+            List<KeepAliveEngine.PackageStatus> updated = null;
+            try {
+                report = KeepAliveEngine.restoreHyperOsBackups(getApplicationContext(), apps);
+                try {
+                    updated = KeepAliveEngine.inspectStatus(getApplicationContext(), apps, true);
+                } catch (Exception ignored) {}
+            } catch (Exception e) {
+                failure = error(e);
+            }
+            final String resultText = report;
+            final String err = failure;
+            final List<KeepAliveEngine.PackageStatus> freshStatuses = updated;
+            ui(() -> {
+                if (freshStatuses != null) keepAliveStatuses = freshStatuses;
+                finishWork();
+                if (resultText != null) {
+                    u.modal("省电策略恢复结果", resultText)
+                            .negative("查看状态", () -> guides.backgroundSheet())
+                            .positive("知道了", null)
+                            .show();
+                } else {
+                    message("策略恢复未完成", err);
+                }
+            });
+        });
     }
     private final Runnable serviceTimeout=()->{if(binding&&!executing)unbindFailed("连接授权服务超时，请确认 Shizuku 仍在运行，然后重试。");};
     private void bindServiceForAccess(){begin("正在连接授权服务…",false);binding=true;
@@ -1134,10 +1309,44 @@ public final class MainActivity extends Activity {
     private final ServiceConnection connection=new ServiceConnection(){
         @Override public void onServiceConnected(ComponentName name,IBinder service){ui(()->{
             if(!binding||executing)return;executing=true;main.removeCallbacks(serviceTimeout);setProgress("正在配置并核验授权结果…");
-            List<String> targets=new ArrayList<>(accessSelection);boolean mirror=accessMirror;
-            Set<PermissionRules.Extra> extras=EnumSet.copyOf(accessExtras);
-            workers.execute(()->{String result;try{result=Access.configure(apps,service,targets,mirror,extras);}catch(Exception e){result="连接中断，可重新执行核对已完成的项目。\n"+error(e);}
-                String report=result;ui(()->{binding=false;executing=false;detachService();apps.prefs.edit().putString("result",report).putLong("configured",System.currentTimeMillis()).apply();finishWork();message("权限配置结果",report);});});});}
+            ShizukuTask task=pendingShizukuTask;
+            List<String> targets=new ArrayList<>(accessSelection);
+            boolean mirror=accessMirror;
+            boolean keepAlive=accessKeepAlive;
+            Set<PermissionRules.Extra> extras=accessExtras==null?EnumSet.noneOf(PermissionRules.Extra.class):EnumSet.copyOf(accessExtras);
+            workers.execute(()->{
+                String result;
+                try{
+                    if(task==ShizukuTask.KEEP_ALIVE){
+                        result=Access.applyKeepAlive(apps,service,targets);
+                    }else if(task==ShizukuTask.FORCE_STOP){
+                        result=Access.forceStopComponents(apps,service,targets);
+                    }else{
+                        result=Access.configure(apps,service,targets,mirror,extras,keepAlive);
+                    }
+                }catch(Exception e){
+                    result="连接中断，可重新执行核对已完成的项目。\n"+error(e);
+                }
+                String report=result;
+                ui(()->{
+                    binding=false;executing=false;detachService();
+                    if(task!=ShizukuTask.FORCE_STOP){
+                        apps.prefs.edit().putString("result",report).putLong("configured",System.currentTimeMillis()).apply();
+                    }
+                    finishWork();
+                    if(task==ShizukuTask.KEEP_ALIVE){
+                        currentKeepAliveStatuses();
+                        u.modal("通用后台保活结果",report)
+                                .negative("查看状态",()->guides.backgroundSheet())
+                                .positive("知道了",null)
+                                .show();
+                    }else if(task==ShizukuTask.FORCE_STOP){
+                        message("强行停止结果",report);
+                    }else{
+                        message("权限配置结果",report);
+                    }
+                });
+            });});}
         @Override public void onServiceDisconnected(ComponentName name){ui(()->{if(binding&&!executing)unbindFailed("授权服务已断开");});}
     };
 }

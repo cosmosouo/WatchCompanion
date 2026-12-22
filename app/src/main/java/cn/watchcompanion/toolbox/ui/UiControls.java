@@ -163,6 +163,24 @@ public final class UiControls {
         return button;
     }
 
+    public TextView textAction(String label, Runnable action) {
+        TextView button = new TextView(t.context);
+        button.setText(label);
+        button.setContentDescription(label);
+        button.setTextSize(14);
+        button.setTextColor(t.textSecondary);
+        button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        button.setGravity(Gravity.CENTER);
+        button.setSingleLine(true);
+        button.setMinWidth(t.dp(DesignTokens.TOUCH_MIN));
+        button.setMinimumWidth(t.dp(DesignTokens.TOUCH_MIN));
+        button.setMinHeight(t.dp(DesignTokens.TOUCH_MIN));
+        button.setMinimumHeight(t.dp(DesignTokens.TOUCH_MIN));
+        pad(button, 10, 8);
+        makeTappable(button, Color.TRANSPARENT, DesignTokens.RADIUS_CONTROL, 0, false, true, action);
+        return button;
+    }
+
     public Button button(String label, int iconRes, boolean primary, Runnable action) {
         return styledButton(label, iconRes, primary ? t.accent : t.accentSoft, primary ? t.onAccent : t.accent, 0, primary, action);
     }
