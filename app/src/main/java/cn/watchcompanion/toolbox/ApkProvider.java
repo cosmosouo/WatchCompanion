@@ -13,11 +13,22 @@ public final class ApkProvider extends ContentProvider {
     static final String TYPE="application/vnd.android.package-archive";
     static File directory(Context context) { return new File(context.getFilesDir(),"staged"); }
     static boolean valid(String name) { return name!=null && name.matches("[0-9a-f-]{36}\\.apk"); }
+    static boolean validSetDir(String name) { return name!=null && name.matches("[0-9a-f-]{36}\\.set"); }
+    static boolean validSplitPart(String name) { return name!=null && name.matches("[A-Za-z0-9._-]+\\.apk") && !name.contains(".."); }
     static Uri uri(String name) { return new Uri.Builder().scheme("content").authority(AUTH).appendPath(name).build(); }
+    static Uri splitUri(String dirName, String partName) {
+        return new Uri.Builder().scheme("content").authority(AUTH).appendPath(dirName).appendPath(partName).build();
+    }
     private File file(Uri uri) {
-        String name=uri.getLastPathSegment();
-        if(!AUTH.equals(uri.getAuthority())||uri.getPathSegments().size()!=1||!valid(name)) throw new IllegalArgumentException("无效的安装包");
-        return new File(directory(getContext()),name);
+        if(!AUTH.equals(uri.getAuthority())) throw new IllegalArgumentException("无效的安装包");
+        java.util.List<String> segments = uri.getPathSegments();
+        if (segments.size() == 1 && valid(segments.get(0))) {
+            return new File(directory(getContext()), segments.get(0));
+        }
+        if (segments.size() == 2 && validSetDir(segments.get(0)) && validSplitPart(segments.get(1))) {
+            return new File(new File(directory(getContext()), segments.get(0)), segments.get(1));
+        }
+        throw new IllegalArgumentException("无效的安装包");
     }
     @Override public boolean onCreate() { return true; }
     @Override public String getType(Uri uri) { file(uri); return TYPE; }

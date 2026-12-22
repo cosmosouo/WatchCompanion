@@ -40,9 +40,13 @@ public class StoreSelectionTest {
 
     @Before public void setup() {
         CatalogSourcesTest.Http.reset(); GooglePlayDownloadsTest.Play.reset();
+        NetworkMonitor.testMeteredOverride = Boolean.FALSE;
         prefs = RuntimeEnvironment.getApplication().getSharedPreferences("watch", 0);
     }
-    @After public void close() { if (controller != null) controller.pause().stop().destroy(); }
+    @After public void close() {
+        NetworkMonitor.testMeteredOverride = null;
+        if (controller != null) controller.pause().stop().destroy();
+    }
     private void launch() { controller = Robolectric.buildActivity(MainActivity.class).setup(); activity = controller.get(); }
     private View root() { return activity.findViewById(android.R.id.content); }
     private View dialog() { Dialog d = ShadowDialog.getLatestDialog(); assertTrue(d.isShowing()); return d.getWindow().getDecorView(); }

@@ -6,7 +6,7 @@
 
 [前往 GitHub Releases 下载 APK](https://github.com/cosmosouo/WatchCompanion/releases)
 
-已安装本项目原签名版本的用户可覆盖安装 v1.4.0。检查更新、下载应用、查看配对指引和打开系统设置均可直接使用。批量配置权限需要先启动 Shizuku 13 或更高版本。
+已安装本项目原签名版本的用户可覆盖安装 v1.5.0。检查更新、下载应用、查看配对指引和打开系统设置均可直接使用。批量配置权限需要先启动 Shizuku 13 或更高版本；静默安装支持 Shizuku、Dhizuku 与 Root。
 
 「应用更新」按以下顺序显示下载清单。首页进度统计四项必装应用，「检查全部更新」同时检查可选应用和已识别的型号插件。
 
@@ -23,7 +23,17 @@
 
 <img src="docs/updates-light.png" width="280" alt="浅色模式下的应用更新页"> <img src="docs/access-dark.png" width="280" alt="深色模式下的权限设置页">
 
-点右上角的外观按钮，可以选择跟随系统、浅色或深色。数字排版、触控区域和底部导航动效参考了 [UI Notes](https://ui.im0o.top/)。
+点右上角的外观按钮可切换主题模式、AMOLED 纯黑、种子色、9 种 Material 调色盘风格与 2021 / 2025 色彩规范；点设置图标可即时搜索所有开关、更新源、安装器与语言设置。数字排版、触控区域和底部导航动效参考了 [UI Notes](https://ui.im0o.top/)。
+
+## 新增特性（v1.5.0）
+
+- **流量下载提醒与断点续传**：在移动数据或计费网络下开始下载前弹窗确认并显示应用数量与预计大小；开启「仅非计费网络下载」后，网络切换为计费网络时自动暂停并保留 `.part` 续传数据，回到非计费网络后可通过 HTTP Range 继续下载并执行完整校验。
+- **全场景安装器支持**：支持系统标准 PackageInstaller、Shizuku 免 Root 静默安装、Dhizuku 免 Root 静默安装、Root 静默安装以及第三方安装器交接（自动发现设备上的安装器应用，支持单包与多包分包传递）。
+- **历史版本回退**：接入 HAIS 历史库、豌豆荚历史库与 APKMirror 入口，支持按历史版本追溯、下载与允许降级安装；应用详情页与历史版本页均支持直接切换版本来源。
+- **主题自定义**：支持跟随系统 / 浅色 / 深色、AMOLED 纯黑（`#000000`）、默认 / Monet / 自定义十六进制种子色、9 种 Material 调色盘风格（Tonal Spot / Neutral / Vibrant / Expressive / Rainbow / Fruit Salad / Monochrome / Fidelity / Content）与 2021 / 2025 色彩规范。
+- **设置项搜索**：顶栏新增「设置」面板，支持按关键词即时过滤开关、来源、安装器、主题与语言入口。
+- **应用语言切换**：可在设置中选择跟随系统、简体中文、繁體中文（台灣）、繁體中文（香港）或 English（Android 端生效）。
+- **自适应桌面图标**：重构应用图标为标准 Android Adaptive Icon（满幅深色底板 + 安全区前景 + Android 13+ 单色层），消除手机桌面图标白边。
 
 ## 使用
 
@@ -71,6 +81,8 @@ Aptoide 的目录 SHA-1、下载文件摘要、设备要求和三星发布证书
 这是原生 Java Android 工程。使用 JDK 17、Android SDK 35、Build Tools 35.0.0、Gradle 8.13 和 Android Gradle Plugin 8.13.2。在工程目录执行 `gradle :app:assembleDebug` 可生成调试 APK。也可在 Android Studio 打开工程，并使用自己的密钥生成发布包。覆盖安装需要使用相同签名。
 
 Shizuku 的依赖固定为 `dev.rikka.shizuku:api:13.1.5` 和 `dev.rikka.shizuku:provider:13.1.5`。授权服务只接受本助手的本地调用，仅实现配套应用的指定运行时权限和经用户选择的通知服务授权。[Shizuku API](https://github.com/RikkaApps/Shizuku-API)
+
+免 Root 静默安装额外使用 `io.github.iamr0s:Dhizuku-API:2.5.1` 与 `org.lsposed.hiddenapibypass:hiddenapibypass:4.3`。
 
 商店接口和响应字段参考了 [Trove 对应修订](https://github.com/BeiChen-CN/Trove/tree/5e84c2b2a07323f3a2e39db3a793ede8f59d6679)。
 

@@ -10,6 +10,7 @@ import android.text.InputType;
 import android.view.*;
 import android.widget.*;
 import cn.watchcompanion.toolbox.ui.DesignTokens;
+import cn.watchcompanion.toolbox.ui.ThemeConfig;
 import cn.watchcompanion.toolbox.ui.UiChrome;
 import cn.watchcompanion.toolbox.ui.UiControls;
 import cn.watchcompanion.toolbox.ui.UiOverlays;
@@ -28,8 +29,13 @@ public final class MainActivity extends Activity {
     private final Map<String,String> issues=new HashMap<>();
     private final Map<String,Integer> scrollOffsets=new HashMap<>();
     private Apps apps; private Transfers transfers;
+    private NetworkMonitor networkMonitor;
     private CompanionUi u;
     private GuideSheets guides;
+    private ThemeSheet.Host themeHost;
+    private InstallerSheet.Host installerHost;
+    private HistorySheet.Host historyHost;
+    private SettingsSheet.Host settingsHost;
     private LinearLayout page;
     private ScrollView scroll;
     private TextView progress;
@@ -47,6 +53,51 @@ public final class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved); apps=new Apps(this); transfers=new Transfers(apps);
+        networkMonitor = new NetworkMonitor(this);
+        networkMonitor.addListener(metered -> ui(() -> {
+            if (!metered && !busy && transfers.paused() != null) {
+                note("已恢复非计费网络，可点「继续下载」完成续传");
+            }
+            render();
+        }));
+        networkMonitor.start();
+        themeHost = new ThemeSheet.Host() {
+            @Override public CompanionUi ui() { return u; }
+            @Override public void showSheet(UiOverlays.BottomSheet sheet, Runnable reopen) { MainActivity.this.showSheet(sheet, reopen); }
+            @Override public void onThemeChanged() { render(); }
+        };
+        installerHost = new InstallerSheet.Host() {
+            @Override public CompanionUi ui() { return u; }
+            @Override public void showSheet(UiOverlays.BottomSheet sheet, Runnable reopen) { MainActivity.this.showSheet(sheet, reopen); }
+            @Override public void onInstallerChanged() { render(); }
+        };
+        historyHost = new HistorySheet.Host() {
+            @Override public Apps apps() { return apps; }
+            @Override public CompanionUi ui() { return u; }
+            @Override public ExecutorService workers() { return workers; }
+            @Override public void uiPost(Runnable action) { MainActivity.this.ui(action); }
+            @Override public void showSheet(UiOverlays.BottomSheet sheet, Runnable reopen) { MainActivity.this.showSheet(sheet, reopen); }
+            @Override public void downloadHistorical(String id, Catalog.Release release, String sourceLabel) {
+                requestDownload(id, release, sourceLabel);
+            }
+            @Override public void openApkMirror(String id) { launchApkMirror(id); }
+            @Override public void note(String message) { MainActivity.this.note(message); }
+        };
+        settingsHost = new SettingsSheet.Host() {
+            @Override public Apps apps() { return apps; }
+            @Override public CompanionUi ui() { return u; }
+            @Override public NetworkMonitor network() { return networkMonitor; }
+            @Override public void showSheet(UiOverlays.BottomSheet sheet, Runnable reopen) { MainActivity.this.showSheet(sheet, reopen); }
+            @Override public void onSettingsChanged() { render(); }
+            @Override public void openStoreSheet() { storeSheet(); }
+            @Override public void openThemeSheet() { appearanceSheet(); }
+            @Override public void openInstallerSheet() { installerSheet(); }
+            @Override public void openHistoryPicker() { historyAppPickerSheet(); }
+            @Override public void openPermissionsTab() { switchPage(true); }
+            @Override public void openPairingGuide() { guides.pairingSheet(); }
+            @Override public void openBackgroundGuide() { guides.backgroundSheet(); }
+            @Override public void openSyncGuide() { guides.syncSheet(); }
+        };
         guides = new GuideSheets(new GuideSheets.Host() {
             @Override public Apps apps() { return apps; }
             @Override public CompanionUi ui() { return u; }
@@ -68,6 +119,7 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out) {super.onSaveInstanceState(out);out.putBoolean("permissions",permissions);out.putString("pickId",pickId);}
     @Override protected void onDestroy() {
         if(cancellation!=null) cancellation.set(true); workers.shutdownNow(); main.removeCallbacksAndMessages(null);
+        if (networkMonitor != null) networkMonitor.stop();
         Shizuku.removeBinderReceivedListener(binderReady);Shizuku.removeBinderDeadListener(binderLost);Shizuku.removeRequestPermissionResultListener(permissionResult);
         if (visibleSheet != null) visibleSheet.dialog.dismiss();
         if (mirrorDialog != null) mirrorDialog.dismiss();
@@ -120,23 +172,28 @@ public final class MainActivity extends Activity {
         sheet.show();
     }
     private void appearanceSheet() {
-        UiOverlays.BottomSheet sheet = u.sheet("外观");
-        String selected = apps.prefs.getString("appearance", "system");
-        String[] keys = {"system", "light", "dark"};
-        String[] names = {"跟随系统", "浅色", "深色"};
-        LinearLayout group = u.controls.card(u.subtle, 0, DesignTokens.SPACE_2, DesignTokens.SPACE_1);
-        sheet.body.addView(group, CompanionUi.MATCH, CompanionUi.WRAP);
-        for (int i = 0; i < keys.length; i++) {
-            String mode = keys[i];
-            if (i > 0) u.insetRule(group, DesignTokens.SPACE_2);
-            RadioButton choice = u.controls.styledRadioButton(names[i], selected.equals(mode), () -> {
+        ThemeSheet.show(themeHost);
+    }
+    private void settingsSheet() {
+        SettingsSheet.show(settingsHost, "");
+    }
+    private void installerSheet() {
+        InstallerSheet.show(installerHost);
+    }
+    private void historyAppPickerSheet() {
+        UiOverlays.BottomSheet sheet = u.sheet(u.tr("历史版本回退"));
+        LinearLayout card = u.controls.card(u.subtle, 0, DesignTokens.SPACE_1, DesignTokens.SPACE_1);
+        sheet.body.addView(card, CompanionUi.MATCH, CompanionUi.WRAP);
+        List<String> ids = apps.ids();
+        for (int i = 0; i < ids.size(); i++) {
+            final String id = ids.get(i);
+            if (i > 0) u.insetRule(card, DesignTokens.SPACE_3);
+            u.linkRow(card, appIcon(id), u.tr(apps.title(id)), id, () -> {
                 sheet.dialog.dismiss();
-                apps.prefs.edit().putString("appearance", mode).apply();
-                render();
+                HistorySheet.show(historyHost, id, HistoryCatalog.Source.saved(this));
             });
-            group.addView(choice, CompanionUi.MATCH, CompanionUi.WRAP);
         }
-        showSheet(sheet, this::appearanceSheet);
+        showSheet(sheet, this::historyAppPickerSheet);
     }
     private Catalog.Store selectedStore() { return Catalog.Store.saved(apps.prefs.getString("catalog.store", "")); }
     private String pluginSource(String id) { return Catalog.plugin(id) ? apps.prefs.getString("source." + id, "") : ""; }
@@ -203,7 +260,7 @@ public final class MainActivity extends Activity {
     private void render() {
         if (isDestroyed() || apps == null) return;
         if (scroll != null && scroll.isLaidOut()) scrollOffsets.put(pageKey(), scroll.getScrollY());
-        u = new CompanionUi(this, apps.prefs.getString("appearance", "system"));
+        u = new CompanionUi(this, ThemeConfig.load(this));
         u.windowColors(getWindow());
         grantButton = null;
         LinearLayout root = u.column();
@@ -213,7 +270,8 @@ public final class MainActivity extends Activity {
         setContentView(root);
 
         int width = u.tokens.contentWidthPx();
-        root.addView(UiChrome.topBar(u.controls, this::appearanceSheet), width, CompanionUi.WRAP);
+        root.addView(UiChrome.topBar(u.controls, u.tr("手表配对助手"), u.tr("外观设置"), u.tr("设置"),
+                this::appearanceSheet, this::settingsSheet), width, CompanionUi.WRAP);
         if (busy) drawProgress(root, width); else { progress = null; meter = null; }
 
         scroll = new ScrollView(u.context);
@@ -223,7 +281,7 @@ public final class MainActivity extends Activity {
         page = u.column();
         u.controls.pad(page, DesignTokens.SPACE_5, DesignTokens.SPACE_2, DesignTokens.SPACE_5, DesignTokens.SPACE_6);
         scroll.addView(page);
-        page.addView(u.controls.pageTitle(permissions ? "权限设置" : "应用更新"));
+        page.addView(u.controls.pageTitle(permissions ? u.tr("权限设置") : u.tr("应用更新")));
         if (permissions) drawAccess(); else drawUpdates();
 
         View dockDivider = new View(u.context);
@@ -281,7 +339,7 @@ public final class MainActivity extends Activity {
         Catalog.Store store = selectedStore();
         String checkedKey = "checked." + store.key;
         if (store == Catalog.Store.TENCENT && !apps.prefs.contains(checkedKey)) checkedKey = "checked";
-        String checked = apps.prefs.getLong(checkedKey, 0) == 0 ? "尚未检查版本" : "上次检查  " + since(checkedKey);
+        String checked = apps.prefs.getLong(checkedKey, 0) == 0 ? u.tr("尚未检查版本") : "上次检查  " + since(checkedKey);
         TextView meta = u.controls.statusPill(checked, u.muted, u.subtle);
         page.addView(meta, CompanionUi.WRAP, CompanionUi.WRAP);
         u.gap(page, DesignTokens.SPACE_4);
@@ -292,7 +350,7 @@ public final class MainActivity extends Activity {
         hero.addView(heroRow);
         LinearLayout reading = u.column();
         u.weight(heroRow, reading);
-        reading.addView(u.type("必装应用", 13, u.muted, 600));
+        reading.addView(u.type(u.tr("必装应用"), 13, u.muted, 600));
         u.gap(reading, DesignTokens.SPACE_1);
         LinearLayout number = u.row();
         number.setGravity(Gravity.BOTTOM);
@@ -303,7 +361,7 @@ public final class MainActivity extends Activity {
         suffix.setPadding(0, 0, 0, u.dp(5));
         number.addView(suffix);
         u.gap(reading, DesignTokens.SPACE_3);
-        Button all = u.button("检查全部更新", R.drawable.ic_update, true, () -> checkVersions(apps.ids()));
+        Button all = u.button(u.tr("检查全部更新"), R.drawable.ic_update, true, () -> checkVersions(apps.ids()));
         availability(all, !busy);
         reading.addView(all, new LinearLayout.LayoutParams(CompanionUi.WRAP, CompanionUi.WRAP));
         if (u.wideForArtwork()) {
@@ -315,24 +373,60 @@ public final class MainActivity extends Activity {
         u.gap(hero, DesignTokens.SPACE_1);
         String storeLabel = store == Catalog.Store.GALAXY && GalaxyStore.Region.saved(this) == GalaxyStore.Region.GLOBAL
                 ? store.label + "（国际区）" : store.label;
-        View sourceRow = u.linkRow(hero, R.drawable.ic_layers, "更新源", storeLabel, this::storeSheet);
+        View sourceRow = u.linkRow(hero, R.drawable.ic_layers, u.tr("更新源"), storeLabel, this::storeSheet);
         u.controls.pad(sourceRow, 0, 10, 0, 4);
         availability(sourceRow, !busy && !waitingAuth);
+        u.rule(hero);
+        InstallerEngine.Mode installerMode = InstallerEngine.savedMode(this);
+        View installerRow = u.linkRow(hero, R.drawable.ic_shield, u.tr("安装器"),
+                u.tr(installerMode.labelZh), this::installerSheet);
+        u.controls.pad(installerRow, 0, 8, 0, 2);
+        availability(installerRow, !busy && !waitingAuth);
+        if (transfers.paused() != null) drawPaused(transfers.paused());
         if (transfers.pending() != null) drawPending();
-        drawAppGroup("必装", Catalog.REQUIRED);
-        drawAppGroup("可选", Catalog.OPTIONAL);
-        u.section(page, "手表型号插件");
+        drawAppGroup(u.tr("必装"), Catalog.REQUIRED);
+        drawAppGroup(u.tr("可选"), Catalog.OPTIONAL);
+        u.section(page, u.tr("手表型号插件"));
         LinearLayout tools = u.controls.surfaceCard(DesignTokens.SPACE_1, DesignTokens.SPACE_1);
         page.addView(tools);
-        u.linkRow(tools, R.drawable.ic_watch, "打开三星智能穿戴", "首次配对时自动匹配表款", this::openWear);
+        u.linkRow(tools, R.drawable.ic_watch, u.tr("打开三星智能穿戴"), u.tr("首次配对时自动匹配表款"), this::openWear);
         u.insetRule(tools, DesignTokens.SPACE_4);
-        u.linkRow(tools, R.drawable.ic_file, "导入插件 APK", "选择手机上的新版安装包", () -> pick(null));
+        u.linkRow(tools, R.drawable.ic_file, u.tr("导入插件 APK"), u.tr("选择手机上的新版安装包"), () -> pick(null));
         for (String id : ids) {
             if (Catalog.plugin(id)) {
                 u.insetRule(tools, DesignTokens.SPACE_4);
                 drawAppRow(tools, id);
             }
         }
+    }
+    private void drawPaused(Transfers.PausedDownload paused) {
+        u.gap(page, DesignTokens.SPACE_4);
+        LinearLayout box = u.panel(u.warningSoft, u.tone(0xFFE8C8B3, 0xFF563B29), DesignTokens.SPACE_4, DesignTokens.SPACE_4);
+        page.addView(box);
+        LinearLayout top = u.row();
+        box.addView(top);
+        top.addView(u.tile(R.drawable.ic_update, 36, u.warning, u.surface), u.dp(36), u.dp(36));
+        u.gap(top, DesignTokens.SPACE_3);
+        LinearLayout infoCol = u.column();
+        u.weight(top, infoCol);
+        infoCol.addView(u.type(u.tr("已暂停下载") + " · " + u.tr(apps.title(paused.id)), 16, u.ink, 600));
+        u.gap(infoCol, 3);
+        String progressText = NetworkMonitor.formatBytes(paused.done)
+                + (paused.size > 0 ? " / " + NetworkMonitor.formatBytes(paused.size) : "")
+                + " · 保留断点续传数据";
+        infoCol.addView(u.mono(progressText, 12, u.muted));
+        u.gap(box, DesignTokens.SPACE_3);
+        boolean sideBySide = u.wideForArtwork();
+        LinearLayout actions = sideBySide ? u.row() : u.column();
+        box.addView(actions);
+        Button resume = u.button(u.tr("继续下载"), R.drawable.ic_update, true, this::resumePausedDownload);
+        Button discard = u.button(u.tr("清除续传"), 0, false, () -> { if (free()) { transfers.discardPaused(); render(); } });
+        availability(resume, !busy);
+        availability(discard, !busy);
+        if (sideBySide) actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        actions.addView(sideBySide ? discard : resume);
+        u.gap(actions, DesignTokens.SPACE_2);
+        actions.addView(sideBySide ? resume : discard);
     }
     private void drawAppGroup(String heading, List<String> ids) {
         u.section(page, heading);
@@ -413,7 +507,7 @@ public final class MainActivity extends Activity {
     }
     private void drawAppRow(LinearLayout list, String id) {
         PackageInfo local = apps.installed(id); Catalog.Release release = releases.get(id);
-        String name = apps.title(id);
+        String name = u.tr(apps.title(id));
         AppAction action = rowAction(id, local, release);
         LinearLayout item = u.row();
         u.controls.pad(item, DesignTokens.SPACE_1, DesignTokens.SPACE_1, DesignTokens.SPACE_2, DesignTokens.SPACE_1);
@@ -456,7 +550,7 @@ public final class MainActivity extends Activity {
         detail.setContentDescription(name + "，" + subtitle + "，查看详情和更多操作");
         u.tappable(detail, android.graphics.Color.TRANSPARENT, DesignTokens.RADIUS_CONTROL, () -> appSheet(id));
         boolean primaryAction = action == AppAction.DOWNLOAD || action == AppAction.VERIFY;
-        Button quick = u.button(action.label, 0, primaryAction, () -> appAction(id, action, release));
+        Button quick = u.button(u.tr(action.label), 0, primaryAction, () -> appAction(id, action, release));
         u.pad(quick, 12, 8);
         quick.setContentDescription((action == AppAction.VERIFY ? "下载并核对更新" : action.label) + " · " + name);
         availability(quick, !busy);
@@ -464,30 +558,55 @@ public final class MainActivity extends Activity {
         item.addView(quick);
     }
     private void appSheet(String id) {
-        UiOverlays.BottomSheet sheet = u.sheet(apps.title(id));
+        UiOverlays.BottomSheet sheet = u.sheet(u.tr(apps.title(id)));
         PackageInfo local = apps.installed(id); Catalog.Release release = releases.get(id);
         LinearLayout metaCard = u.controls.card(u.subtle, 0, DesignTokens.SPACE_4, DesignTokens.SPACE_2);
         sheet.body.addView(metaCard, CompanionUi.MATCH, CompanionUi.WRAP);
-        u.keyValue(metaCard, "本机版本", local == null ? "未安装" : installedVersion(local));
+        u.keyValue(metaCard, u.tr("本机版本"), local == null ? u.tr("未安装") : installedVersion(local));
         u.rule(metaCard);
-        u.keyValue(metaCard, "更新源", pluginSource(id).isEmpty() ? selectedStore().label : "插件自选源");
+        u.keyValue(metaCard, u.tr("更新源"), pluginSource(id).isEmpty() ? selectedStore().label : "插件自选源");
         if (release != null && release.store != null && release.store != selectedStore()) {
             u.rule(metaCard);
-            u.keyValue(metaCard, "下载来源", release.store.label);
+            u.keyValue(metaCard, u.tr("下载来源"), release.store.label);
         }
-        String version = "尚未取得";
+        String version = u.tr("尚未取得");
         if (release != null) {
             if (release.code > 0) version = release.name.isEmpty() ? "版本号 " + release.code : release.name + "（" + release.code + "）";
             else if (!release.name.isEmpty()) version = release.name;
             else version = release.listingOnly ? "此来源仅提供详情" : "下载后核对";
         }
         u.rule(metaCard);
-        u.keyValue(metaCard, "来源版本", version);
+        u.keyValue(metaCard, u.tr("来源版本"), version);
         u.rule(metaCard);
-        u.keyValue(metaCard, "包名", id);
+        u.keyValue(metaCard, u.tr("包名"), id);
         if (release != null && release.size > 0) {
             u.rule(metaCard);
-            u.keyValue(metaCard, "安装包大小", Math.round(release.size / 1048576.0) + " MB");
+            u.keyValue(metaCard, u.tr("安装包大小"), NetworkMonitor.formatBytes(release.size));
+        }
+        if (pluginSource(id).isEmpty()) {
+            u.gap(sheet.body, DesignTokens.SPACE_3);
+            LinearLayout sourceBar = u.row();
+            sourceBar.setBackground(u.shape(u.subtle, DesignTokens.RADIUS_CONTROL, u.border));
+            u.controls.pad(sourceBar, DesignTokens.SPACE_1, DesignTokens.SPACE_1);
+            sheet.body.addView(sourceBar, CompanionUi.MATCH, CompanionUi.WRAP);
+            Catalog.Store activeStore = release != null && release.store != null ? release.store : selectedStore();
+            for (Catalog.Store option : Catalog.Store.PRIMARY) {
+                boolean active = option == activeStore;
+                String shortName = option == Catalog.Store.GALAXY ? "Galaxy" : (option == Catalog.Store.TENCENT ? "应用宝" : "Play");
+                TextView chip = u.type(shortName, 12, active ? u.accent : u.muted, active ? 650 : 500);
+                chip.setGravity(Gravity.CENTER);
+                chip.setMinimumHeight(u.dp(DesignTokens.TOUCH_MIN));
+                u.controls.makeTappable(chip, active ? u.surface : android.graphics.Color.TRANSPARENT,
+                        DesignTokens.RADIUS_BADGE, active ? u.border : 0, false, false, () -> {
+                            sheet.dialog.dismiss();
+                            if (!free()) return;
+                            apps.prefs.edit().putString("catalog.store", option.key).apply();
+                            releases.remove(id);
+                            issues.remove(id);
+                            checkVersions(Collections.singletonList(id));
+                        });
+                u.weight(sourceBar, chip);
+            }
         }
         if (issues.containsKey(id)) {
             u.gap(sheet.body, DesignTokens.SPACE_3);
@@ -495,12 +614,14 @@ public final class MainActivity extends Activity {
         }
         u.gap(sheet.body, DesignTokens.SPACE_3);
         AppAction action = rowAction(id, local, release);
-        sheet.action(R.drawable.ic_update, action.label, sourceLabel(id), () -> appAction(id, action, release));
-        if (pluginSource(id).isEmpty() && action != AppAction.SOURCE) sheet.action(R.drawable.ic_layers, "换源查找", "检查其他来源的可下载版本", () -> findDownloads(id));
+        sheet.action(R.drawable.ic_update, u.tr(action.label), sourceLabel(id), () -> appAction(id, action, release));
+        sheet.action(R.drawable.ic_history, u.tr("历史版本回退"), HistoryCatalog.Source.saved(this).label + " · " + u.tr("查看并下载历史版本 APK"),
+                () -> HistorySheet.show(historyHost, id, HistoryCatalog.Source.saved(this)));
+        if (pluginSource(id).isEmpty() && action != AppAction.SOURCE) sheet.action(R.drawable.ic_layers, u.tr("换源查找"), "检查其他来源的可下载版本", () -> findDownloads(id));
         if (Catalog.listed(id)) mirrorAction(sheet, id);
         if (Catalog.plugin(id)) sheet.action(R.drawable.ic_update, "设置插件更新源", pluginSource(id).isEmpty() ? "跟随所选商店" : "已保存 HTTPS 来源", () -> editSource(id));
-        sheet.action(R.drawable.ic_file, "从文件选择 APK", "", () -> pick(id));
-        if (local != null) sheet.action(R.drawable.ic_sliders, "系统权限与后台设置", "", () -> details(id));
+        sheet.action(R.drawable.ic_file, u.tr("从文件选择 APK"), "", () -> pick(id));
+        if (local != null) sheet.action(R.drawable.ic_sliders, u.tr("系统权限与后台设置"), "", () -> details(id));
         showSheet(sheet, () -> appSheet(id));
     }
 
@@ -643,28 +764,91 @@ public final class MainActivity extends Activity {
             AppAction action = rowAction(id, apps.installed(id), file);
             if (file.listingOnly) sheet.step(store.label, "仅提供商品详情");
             else if (action == AppAction.RECHECK) sheet.step(store.label, version + " · 本机已是该版本或更高");
-            else sheet.action(R.drawable.ic_update, "从" + store.label + "下载", version, () -> { if (free()) stage(id, file, null, store.label); });
+            else sheet.action(R.drawable.ic_update, "从" + store.label + "下载", version, () -> requestDownload(id, file, store.label));
         }
         if (Catalog.listed(id)) mirrorAction(sheet, id);
         sheet.action(R.drawable.ic_update, "重新查找", "", () -> findDownloads(id, from));
         showSheet(sheet, () -> downloadChoices(id, from, files, problems));
     }
+    private void launchApkMirror(String id) {
+        if (!free()) return;
+        try {
+            mirrorDialog = ApkMirror.show(u, id, file -> requestDownload(id, file, Catalog.Store.APKMIRROR.label), () -> pick(id));
+        } catch (RuntimeException unavailable) {
+            message("无法打开 APKMirror", "请检查系统 WebView，或在应用详情中选择本地 APK。");
+        }
+    }
     private void mirrorAction(UiOverlays.BottomSheet sheet, String id) {
-        sheet.action(R.drawable.ic_layers, "在 APKMirror 选包", "在助手内选择手机版完整 APK，可能需要网页验证", () -> {
-            if (!free()) return;
-            try {
-                mirrorDialog = ApkMirror.show(u, id, file -> {
-                    if (free()) stage(id, file, null, Catalog.Store.APKMIRROR.label);
-                }, () -> pick(id));
-            } catch (RuntimeException unavailable) {
-                message("无法打开 APKMirror", "请检查系统 WebView，或在应用详情中选择本地 APK。");
-            }
-        });
+        sheet.action(R.drawable.ic_layers, "在 APKMirror 选包", "在助手内选择手机版完整 APK，可能需要网页验证", () -> launchApkMirror(id));
     }
     private void pick(String id){if(!free())return;pickId=id;
         Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
         try{startActivityForResult(i,PICK);}catch(RuntimeException e){message("无法选择文件","请启用手机的系统文件选择器。");}}
-    private void download(String id,Catalog.Release release){if(free())stage(id,release,null,sourceLabel(id));}
+    private void download(String id,Catalog.Release release){ requestDownload(id, release, sourceLabel(id)); }
+    private void requestDownload(String id, Catalog.Release release, String source) {
+        if (!free()) return;
+        if (networkMonitor != null && networkMonitor.shouldPauseForMetered()) {
+            u.modal(u.tr("仅非计费网络下载"),
+                    "当前处于移动数据或计费网络，且已开启「仅非计费网络下载」。你可以取消等待 Wi-Fi，或先暂存断点信息。")
+                    .negative(u.tr("取消"), null)
+                    .positive("暂存并等待非计费网络", () -> stage(id, release, null, source))
+                    .show();
+            return;
+        }
+        if (networkMonitor != null && networkMonitor.shouldConfirmBeforeDownload()) {
+            String estSize = release != null && release.size > 0 ? NetworkMonitor.formatBytes(release.size) : "未知大小";
+            String detail = "当前正在使用移动数据或计费网络。\n应用数量：1 个应用（" + u.tr(apps.title(id)) + "）\n预计大小：" + estSize + "\n是否继续下载？";
+            u.modal(u.tr("移动数据下载确认"), detail)
+                    .negative(u.tr("取消"), null)
+                    .positive(u.tr("继续下载"), () -> stage(id, release, null, source))
+                    .show();
+            return;
+        }
+        stage(id, release, null, source);
+    }
+    private void resumePausedDownload() {
+        if (!free()) return;
+        Transfers.PausedDownload paused = transfers.paused();
+        if (paused == null) { render(); return; }
+        if (networkMonitor != null && networkMonitor.shouldPauseForMetered()) {
+            message(u.tr("仅非计费网络下载"), "当前仍处于计费网络，请切换至非计费网络（如 Wi-Fi）后继续，或在设置中关闭此限制。");
+            return;
+        }
+        if (networkMonitor != null && networkMonitor.shouldConfirmBeforeDownload()) {
+            long remain = paused.size > paused.done ? paused.size - paused.done : -1L;
+            String detail = "当前正在使用移动数据或计费网络。\n应用数量：1 个应用（" + u.tr(apps.title(paused.id)) + "）\n剩余预计大小："
+                    + NetworkMonitor.formatBytes(remain) + "\n是否继续断点续传？";
+            u.modal(u.tr("移动数据下载确认"), detail)
+                    .negative(u.tr("取消"), null)
+                    .positive(u.tr("继续下载"), () -> runResume(paused))
+                    .show();
+            return;
+        }
+        runResume(paused);
+    }
+    private void runResume(Transfers.PausedDownload paused) {
+        String description = "正在继续下载";
+        begin(description, true);
+        final AtomicBoolean cancel = cancellation;
+        Transfers.Progress report = (done, total) -> {
+            if (cancel.get()) throw new CancellationException();
+            int percent = total > 0 ? (int) Math.min(100, done * 100L / total) : -1;
+            String label = total > 0 ? description + "  " + percent + "%" : description + "  " + done / 1048576 + " MB";
+            ui(() -> { if (cancellation == cancel && !cancel.get()) setProgress(label, percent); });
+        };
+        workers.execute(() -> {
+            try {
+                transfers.resume(paused, networkMonitor, report);
+                ui(() -> { finishWork(); if (hasWindowFocus()) launchInstaller(); else note("安装包已校验，可点继续安装"); });
+            } catch (Transfers.PausedOnMeteredException e) {
+                ui(() -> { finishWork(); note(e.getMessage()); });
+            } catch (CancellationException e) {
+                ui(() -> { finishWork(); note("已取消"); });
+            } catch (Exception e) {
+                ui(() -> { finishWork(); message("继续下载失败", error(e)); });
+            }
+        });
+    }
     private void stage(String id,Catalog.Release release,Uri uri,String source){
         String description=uri==null?"正在下载":"正在导入";begin(description,true);final AtomicBoolean cancel=cancellation;
         Transfers.Progress report = (done, total) -> {
@@ -674,8 +858,10 @@ public final class MainActivity extends Activity {
             ui(() -> { if (cancellation == cancel && !cancel.get()) setProgress(label, percent); });
         };
         workers.execute(()->{try{
-            if(uri!=null)transfers.importFile(uri,id,report);else transfers.download(id,release,source,report);
+            if(uri!=null)transfers.importFile(uri,id,report);else transfers.download(id,release,source,networkMonitor,report);
             ui(()->{finishWork();if(hasWindowFocus())launchInstaller();else note("安装包已校验，可点继续系统安装");});
+        }catch(Transfers.PausedOnMeteredException e){
+            ui(()->{finishWork();note(e.getMessage());});
         }catch(CancellationException e){ui(()->{finishWork();note("已取消");});}
         catch(Exception e){ui(()->{finishWork();
             if (uri == null && pluginSource(id).isEmpty()) {
@@ -688,11 +874,51 @@ public final class MainActivity extends Activity {
     }
     private void installReady(){
         if(!free())return;File f=transfers.pending();if(f==null){note("暂存文件已清理，请重新下载");render();return;}
-        begin("正在核对待安装文件…",false);workers.execute(()->{try{apps.verify(f,apps.prefs.getString("ready.id",""),null);ui(()->{finishWork();launchInstaller();});}
+        boolean allowDowngrade = apps.prefs.getBoolean("ready.downgrade", false);
+        begin("正在核对待安装文件…",false);workers.execute(()->{try{apps.verify(f,apps.prefs.getString("ready.id",""),null,allowDowngrade);ui(()->{finishWork();launchInstaller();});}
             catch(Exception e){ui(()->{transfers.discard();finishWork();message("安装包处理结果",error(e));});}});
     }
     private void launchInstaller(){
         File f=transfers.pending();if(f==null){render();return;}
+        String id = apps.prefs.getString("ready.id", "");
+        boolean allowDowngrade = apps.prefs.getBoolean("ready.downgrade", false);
+        InstallerEngine.Mode mode = InstallerEngine.savedMode(this);
+        if (mode == InstallerEngine.Mode.THIRD_PARTY) {
+            if (InstallerEngine.savedThirdPartyPackage(this).isEmpty()) {
+                installerSheet();
+                return;
+            }
+            try {
+                InstallerEngine.install(this, f, id, mode, allowDowngrade);
+            } catch (Exception e) {
+                message("第三方安装器交接", error(e));
+            }
+            return;
+        }
+        if (mode == InstallerEngine.Mode.SHIZUKU || mode == InstallerEngine.Mode.DHIZUKU || mode == InstallerEngine.Mode.ROOT) {
+            begin("正在通过 " + u.tr(mode.labelZh) + "…", false);
+            workers.execute(() -> {
+                try {
+                    InstallerEngine.install(this, f, id, mode, allowDowngrade);
+                    if (mode == InstallerEngine.Mode.ROOT) {
+                        transfers.discard();
+                    }
+                    ui(() -> {
+                        finishWork();
+                        note(mode == InstallerEngine.Mode.ROOT ? "Root 静默安装完成" : "已提交静默安装会话");
+                    });
+                } catch (Exception e) {
+                    ui(() -> {
+                        finishWork();
+                        u.modal(u.tr(mode.labelZh) + "失败", error(e))
+                                .negative(u.tr("关闭"), null)
+                                .positive("切换安装器", this::installerSheet)
+                                .show();
+                    });
+                }
+            });
+            return;
+        }
         if(!apps.pm.canRequestPackageInstalls()){
             u.modal("允许助手发起安装", "在系统页面打开“允许此来源的应用”。返回后由 Android 显示安装确认。")
                     .negative("稍后", null)
@@ -707,10 +933,9 @@ public final class MainActivity extends Activity {
             return;
         }
         if (f.isDirectory()) {
-            String id = apps.prefs.getString("ready.id", "");
             begin("正在准备分包安装…", false);
             workers.execute(() -> {
-                try { InstallResultReceiver.install(this, f, id); ui(this::finishWork); }
+                try { InstallerEngine.install(this, f, id, InstallerEngine.Mode.STANDARD, allowDowngrade); ui(this::finishWork); }
                 catch (Exception e) { ui(() -> { finishWork(); message("分包安装", error(e)); }); }
             });
             return;

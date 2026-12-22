@@ -54,6 +54,9 @@ final class Apps {
         if(Catalog.plugin(p.packageName) && current.size()==1) prefs.edit().putString("trust."+p.packageName,current.iterator().next()).apply();
     }
     PackageInfo verify(File file, String expected, Catalog.Release release) throws IOException {
+        return verify(file, expected, release, release != null && release.allowDowngrade);
+    }
+    PackageInfo verify(File file, String expected, Catalog.Release release, boolean allowDowngrade) throws IOException {
         PackageInfo archive=pm.getPackageArchiveInfo(file.getAbsolutePath(),PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_META_DATA | PackageManager.GET_CONFIGURATIONS);
         if(archive==null || archive.signingInfo==null) throw new IOException("无法识别签名完整的安装包");
         String id=archive.packageName;
@@ -98,7 +101,7 @@ final class Apps {
             boolean same=!installed.isEmpty() && installed.equals(current);
             boolean rotation=installed.size()==1 && current.size()==1 && history.containsAll(installed);
             if(!same && !rotation) throw new IOException("安装包签名与手机上的版本不匹配");
-            if(archive.getLongVersionCode()<=old.getLongVersionCode()) throw new IOException("本机已是这一版或更高版本（"+old.versionName+"）");
+            if(!allowDowngrade && archive.getLongVersionCode()<=old.getLongVersionCode()) throw new IOException("本机已是这一版或更高版本（"+old.versionName+"）");
         } else if(Catalog.plugin(id) && (current.size()!=1 || !history.contains(Catalog.WEAR_CERT))) {
             throw new IOException("首次安装此签名的插件，请先通过三星智能穿戴配对。之后即可在此导入更新");
         }

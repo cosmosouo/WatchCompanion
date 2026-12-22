@@ -8,8 +8,8 @@ android {
         applicationId 'cn.watchcompanion.toolbox'
         minSdk 28
         targetSdk 34
-        versionCode 7
-        versionName '1.4.0'
+        versionCode 8
+        versionName '1.5.0'
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
     testOptions { unitTests.includeAndroidResources = true }
@@ -19,6 +19,8 @@ dependencies {
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0'
     implementation 'dev.rikka.shizuku:api:13.1.5'
     implementation 'dev.rikka.shizuku:provider:13.1.5'
+    implementation 'io.github.iamr0s:Dhizuku-API:2.5.1'
+    implementation 'org.lsposed.hiddenapibypass:hiddenapibypass:4.3'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.14.1'
     testImplementation 'com.android.tools.build:apksig:8.13.2'

@@ -13,6 +13,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import cn.watchcompanion.toolbox.ui.DesignTokens;
+import cn.watchcompanion.toolbox.ui.ThemeConfig;
 import cn.watchcompanion.toolbox.ui.UiChrome;
 import cn.watchcompanion.toolbox.ui.UiControls;
 import cn.watchcompanion.toolbox.ui.UiOverlays;
@@ -27,16 +28,22 @@ final class CompanionUi {
     final Activity activity;
     final Context context;
     final boolean dark;
+    final I18n.Language language;
     final int paper, surface, elevated, subtle, ink, muted, tertiary, border, borderStrong;
     final int accent, accentSoft, onAccent;
     final int good, goodSoft, info, infoSoft, warning, warningSoft, danger, dangerSoft, hero, heroLine;
 
     CompanionUi(Activity activity, String appearance) {
-        this.tokens = new DesignTokens(activity, appearance);
+        this(activity, ThemeConfig.load(activity).withMode(ThemeConfig.ColorMode.fromKey(appearance)));
+    }
+
+    CompanionUi(Activity activity, ThemeConfig themeConfig) {
+        this.tokens = new DesignTokens(activity, themeConfig);
         this.controls = new UiControls(tokens);
         this.activity = tokens.activity;
         this.context = tokens.context;
         this.dark = tokens.dark;
+        this.language = I18n.resolve(activity);
 
         this.paper = tokens.bgCanvas;
         this.surface = tokens.bgSurface;
@@ -99,8 +106,10 @@ final class CompanionUi {
         return new UiOverlays.ModalDialog(controls, title, message);
     }
 
+    String tr(String zhCn) { return I18n.t(language, zhCn); }
+
     UiChrome.FloatingTabDock tabDock(boolean access, int previous, Runnable updates, Runnable permissions) {
-        return new UiChrome.FloatingTabDock(controls, access, previous, updates, permissions);
+        return new UiChrome.FloatingTabDock(controls, tr("应用更新"), tr("权限设置"), access, previous, updates, permissions);
     }
 
     UiChrome.WatchDialView watchDial(boolean[] installed) {

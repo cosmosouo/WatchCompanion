@@ -8,6 +8,7 @@ import android.widget.Toast;
 import java.io.*;
 
 public final class InstallResultReceiver extends BroadcastReceiver {
+    static final String EXTRA_SILENT = "cn.watchcompanion.toolbox.EXTRA_SILENT";
     static void install(Context context, File directory, String id) throws IOException {
         File[] parts = directory.listFiles();
         if (parts == null || parts.length < 2) throw new IOException("分包暂存文件不完整，请重新下载");
@@ -37,6 +38,7 @@ public final class InstallResultReceiver extends BroadcastReceiver {
     }
     @Override public void onReceive(Context context, Intent result) {
         int status = result.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+        boolean silent = result.getBooleanExtra(EXTRA_SILENT, false);
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             Intent confirm = result.getParcelableExtra(Intent.EXTRA_INTENT);
             if (confirm != null) {
@@ -44,9 +46,13 @@ public final class InstallResultReceiver extends BroadcastReceiver {
                 catch (RuntimeException unavailable) { /* The staged set can be installed again from the app. */ }
             }
         } else if (status == PackageInstaller.STATUS_SUCCESS) {
-            new Transfers(new Apps(context)).tidy(); return;
+            new Transfers(new Apps(context)).discard();
+            if (silent) {
+                Toast.makeText(context, "静默安装完成", Toast.LENGTH_SHORT).show();
+            }
+            return;
         }
         String detail = result.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
-        Toast.makeText(context, detail == null ? "分包未安装，可回到助手点继续安装" : "分包未安装 · " + detail, Toast.LENGTH_LONG).show();
+        Toast.makeText(context, detail == null ? "安装未完成，可回到助手点继续安装" : "安装未完成 · " + detail, Toast.LENGTH_LONG).show();
     }
 }

@@ -46,6 +46,7 @@ public final class DesignTokens {
     public final Activity activity;
     public final Context context;
     public final boolean dark;
+    public final ThemeConfig themeConfig;
 
     // Surface & Canvas
     public final int bgCanvas;
@@ -84,28 +85,35 @@ public final class DesignTokens {
     public final int rippleOnAccent;
 
     public DesignTokens(Activity activity, String appearance) {
+        this(activity, ThemeConfig.load(activity).withMode(ThemeConfig.ColorMode.fromKey(appearance)));
+    }
+
+    public DesignTokens(Activity activity, ThemeConfig config) {
         this.activity = activity;
+        this.themeConfig = config == null ? ThemeConfig.load(activity) : config;
         int night = activity.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-        this.dark = "dark".equals(appearance) || ("system".equals(appearance) && night == Configuration.UI_MODE_NIGHT_YES);
+        this.dark = themeConfig.mode == ThemeConfig.ColorMode.DARK
+                || (themeConfig.mode == ThemeConfig.ColorMode.SYSTEM && night == Configuration.UI_MODE_NIGHT_YES);
         this.context = new ContextThemeWrapper(activity, dark ? R.style.CompanionDark : R.style.CompanionLight);
 
-        this.bgCanvas = tone(0xFFF5F4F0, 0xFF0B0E14);
-        this.bgSurface = tone(0xFFFFFFFF, 0xFF141923);
-        this.bgElevated = tone(0xFFFFFFFF, 0xFF1A212E);
-        this.bgSubtle = tone(0xFFEFECE6, 0xFF1E2634);
-        this.bgHero = tone(0xFFFBF8F1, 0xFF171D26);
+        ColorSchemeEngine.Palette palette = ColorSchemeEngine.resolve(activity, themeConfig, dark);
+        this.bgCanvas = palette.bgCanvas;
+        this.bgSurface = palette.bgSurface;
+        this.bgElevated = palette.bgElevated;
+        this.bgSubtle = palette.bgSubtle;
+        this.bgHero = palette.bgHero;
 
-        this.borderHairline = tone(0xFFE7E3DC, 0xFF252E3D);
-        this.borderStrong = tone(0xFFD6CFC3, 0xFF364255);
-        this.borderHero = tone(0xFFE5D8BF, 0xFF473D2B);
+        this.borderHairline = palette.borderHairline;
+        this.borderStrong = palette.borderStrong;
+        this.borderHero = palette.borderHero;
 
-        this.textPrimary = tone(0xFF14181F, 0xFFEEF2F7);
-        this.textSecondary = tone(0xFF596370, 0xFF9BA6B5);
-        this.textTertiary = tone(0xFF848E9B, 0xFF6D7888);
+        this.textPrimary = palette.textPrimary;
+        this.textSecondary = palette.textSecondary;
+        this.textTertiary = palette.textTertiary;
 
-        this.accent = tone(0xFF7A5616, 0xFFDEB462);
-        this.accentSoft = tone(0xFFF3EAD8, 0xFF2E271B);
-        this.onAccent = tone(0xFFFFFFFF, 0xFF1A1409);
+        this.accent = palette.accent;
+        this.accentSoft = palette.accentSoft;
+        this.onAccent = palette.onAccent;
 
         this.success = tone(0xFF1E6B4F, 0xFF6FD3A6);
         this.successSoft = tone(0xFFE6F3ED, 0xFF182E26);
@@ -116,8 +124,8 @@ public final class DesignTokens {
         this.danger = tone(0xFFB33A3A, 0xFFEE8B8B);
         this.dangerSoft = tone(0xFFFBEAEA, 0xFF331E21);
 
-        this.ripple = tone(0x167A5616, 0x26DEB462);
-        this.rippleOnAccent = tone(0x28FFFFFF, 0x221A1409);
+        this.ripple = palette.ripple;
+        this.rippleOnAccent = palette.rippleOnAccent;
     }
 
     public int tone(int light, int night) {
@@ -191,7 +199,7 @@ public final class DesignTokens {
     public ColorStateList switchTrackTint() {
         return new ColorStateList(
                 new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
-                new int[]{tone(0x597A5616, 0x66DEB462), tone(0xFFD9D3C8, 0xFF333E50)}
+                new int[]{ColorSchemeEngine.withAlpha(accent, dark ? 0x66 : 0x59), tone(0xFFD9D3C8, 0xFF333E50)}
         );
     }
 }

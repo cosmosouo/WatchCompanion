@@ -89,40 +89,74 @@ final class Catalog {
         final String name, url, hash;
         final long size, code;
         final boolean listingOnly;
+        final boolean allowDowngrade;
+        final String customSourceLabel;
+        final Map<String, String> headers;
         final PlayFiles playFiles;
         final Store store;
         private final PackageRequest request;
         private final String storePackage;
         Release(String name, String url, String hash, long size, long code) {
-            this(name, url, hash, size, code, false, null, "", null, null);
+            this(name, url, hash, size, code, false, false, "", Collections.emptyMap(), null, "", null, null);
         }
-        private Release(String name, String url, String hash, long size, long code, boolean listingOnly, PackageRequest request, String storePackage, PlayFiles playFiles, Store store) {
+        private Release(String name, String url, String hash, long size, long code, boolean listingOnly,
+                        boolean allowDowngrade, String customSourceLabel, Map<String, String> headers,
+                        PackageRequest request, String storePackage, PlayFiles playFiles, Store store) {
             this.name=name; this.url=url; this.hash=hash; this.size=size; this.code=code;
-            this.listingOnly=listingOnly; this.request=request; this.storePackage=storePackage; this.playFiles=playFiles; this.store=store;
+            this.listingOnly=listingOnly; this.allowDowngrade=allowDowngrade;
+            this.customSourceLabel=customSourceLabel == null ? "" : customSourceLabel;
+            this.headers=headers == null ? Collections.emptyMap() : headers;
+            this.request=request; this.storePackage=storePackage; this.playFiles=playFiles; this.store=store;
         }
-        private Release forStorePackage(String id, Store origin) { return new Release(name, url, hash, size, code, listingOnly, request, id, playFiles, origin); }
+        private Release forStorePackage(String id, Store origin) {
+            return new Release(name, url, hash, size, code, listingOnly, allowDowngrade, customSourceLabel, headers, request, id, playFiles, origin);
+        }
         // A mirror cannot establish a first-install signing identity for a package.
         boolean storeFileFor(String id) { return !listingOnly && Store.PRIMARY.contains(store) && storePackage.equals(id); }
         static Release fromApkMirror(String id, String url, long size) throws IOException {
             if (!listed(id) || !ApkMirror.allowed(url)) throw new IOException("APKMirror 下载地址无效");
             return new Release("", url, "", size, -1).forStorePackage(id, Store.APKMIRROR);
         }
+        static Release historical(String id, String name, long code, long size, String url, String hash,
+                                  String sourceLabel, Map<String, String> headers) {
+            return new Release(name == null ? "" : name, url, hash == null ? "" : hash, size, code,
+                    false, true, sourceLabel, headers, null, id, null, null);
+        }
+        static Release historicalLazy(String id, String name, long code, long size,
+                                      String sourceLabel, PackageRequest request) {
+            return new Release(name == null ? "" : name, "", "", size, code,
+                    false, true, sourceLabel, Collections.emptyMap(), request, id, null, null);
+        }
         boolean mirrorFile() { return store == Store.APTOIDE || store == Store.APKMIRROR; }
         HttpsURLConnection openFile() throws IOException {
+            if (!headers.isEmpty()) return openRange(url, mirrorFile() ? store : null, 0L, headers);
             if (!mirrorFile()) return open(url);
             return open(url, store);
         }
-        static Release listing(String name, long code) { return new Release(name, "", "", -1, code, true, null, "", null, null); }
-        static Release play(String name, long code, PlayFiles parts) { return new Release(name, "", "", parts.size, code, false, null, "", parts, null); }
+        HttpsURLConnection openFile(long rangeStart) throws IOException {
+            if (rangeStart <= 0L && headers.isEmpty()) return openFile();
+            return openRange(url, mirrorFile() ? store : null, rangeStart, headers);
+        }
+        static Release listing(String name, long code) {
+            return new Release(name, "", "", -1, code, true, false, "", Collections.emptyMap(), null, "", null, null);
+        }
+        static Release play(String name, long code, PlayFiles parts) {
+            return new Release(name, "", "", parts.size, code, false, false, "", Collections.emptyMap(), null, "", parts, null);
+        }
         static Release onDownload(String name, long code, long size, PackageRequest request) {
-            return new Release(name, "", "", size, code, false, request, "", null, null);
+            return new Release(name, "", "", size, code, false, false, "", Collections.emptyMap(), request, "", null, null);
         }
         Release download() throws Exception {
             if (listingOnly) throw new IOException("当前来源仅提供版本信息，可在助手内切换来源查找安装包");
             if (request == null) return this;
             Release file = request.resolve();
-            if ((!name.isEmpty() && !name.equals(file.name)) || (code > 0 && code != file.code))
+            if (!allowDowngrade && ((!name.isEmpty() && !name.equals(file.name)) || (code > 0 && code != file.code)))
                 throw new IOException("商店版本已变化，请重新检查");
+            if (allowDowngrade && !file.allowDowngrade) {
+                return new Release(file.name, file.url, file.hash, file.size, file.code, false, true,
+                        customSourceLabel.isEmpty() ? file.customSourceLabel : customSourceLabel,
+                        file.headers, null, storePackage, file.playFiles, store);
+            }
             return storePackage.isEmpty() ? file : file.forStorePackage(storePackage, store);
         }
     }
@@ -155,6 +189,34 @@ final class Catalog {
     }
     static HttpsURLConnection open(String address) throws IOException {
         return open(address, null);
+    }
+    static HttpsURLConnection openRange(String address, Store mirror, long rangeStart, Map<String, String> extraHeaders) throws IOException {
+        URL url = https(address);
+        for (int i = 0; i < 6; i++) {
+            if (mirror == Store.APTOIDE && !AptoideStore.allowed(url.toString())) throw new IOException("Aptoide 文件地址无效");
+            if (mirror == Store.APKMIRROR && !ApkMirror.allowed(url.toString())) throw new IOException("APKMirror 文件地址无效");
+            HttpsURLConnection http = (HttpsURLConnection) url.openConnection();
+            http.setInstanceFollowRedirects(false); http.setConnectTimeout(10000); http.setReadTimeout(25000);
+            http.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36");
+            http.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9");
+            if (extraHeaders != null) {
+                for (Map.Entry<String, String> entry : extraHeaders.entrySet()) {
+                    http.setRequestProperty(entry.getKey(), entry.getValue());
+                }
+            }
+            if (rangeStart > 0L) {
+                http.setRequestProperty("Range", "bytes=" + rangeStart + "-");
+            }
+            try {
+                int status = http.getResponseCode();
+                if (status == 200 || (rangeStart > 0L && status == 206)) return http;
+                String next = http.getHeaderField("Location");
+                if (status < 300 || status >= 400 || next == null) throw new IOException("来源返回 HTTP " + status);
+                url = https(new URL(url, next).toString());
+            } catch (IOException ex) { http.disconnect(); throw ex; }
+            http.disconnect();
+        }
+        throw new IOException("来源重定向次数过多");
     }
     private static HttpsURLConnection open(String address, Store mirror) throws IOException {
         URL url=https(address);

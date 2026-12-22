@@ -79,14 +79,26 @@ public final class UiChrome {
     }
 
     public static LinearLayout topBar(UiControls c, Runnable onAppearance) {
+        return topBar(c, "手表配对助手", "外观设置", "设置", onAppearance, null);
+    }
+
+    public static LinearLayout topBar(UiControls c, String appTitle, String appearanceDesc, String settingsDesc,
+                                      Runnable onAppearance, Runnable onSettings) {
         DesignTokens t = c.t;
         LinearLayout header = c.row();
         c.pad(header, DesignTokens.SPACE_5, DesignTokens.SPACE_2, DesignTokens.SPACE_3, DesignTokens.SPACE_1);
         header.addView(c.iconTile(R.drawable.ic_watch, 32, t.accent, t.accentSoft), t.dp(32), t.dp(32));
         c.gap(header, 10);
-        c.weight(header, c.text("手表配对助手", 16, t.textPrimary, 650));
+        c.weight(header, c.text(appTitle, 16, t.textPrimary, 650));
+        if (onSettings != null) {
+            header.addView(
+                    c.iconButton(R.drawable.ic_settings, settingsDesc, onSettings),
+                    t.dp(DesignTokens.TOUCH_MIN),
+                    t.dp(DesignTokens.TOUCH_MIN)
+            );
+        }
         header.addView(
-                c.iconButton(t.dark ? R.drawable.ic_moon : R.drawable.ic_sun, "外观设置", onAppearance),
+                c.iconButton(t.dark ? R.drawable.ic_moon : R.drawable.ic_sun, appearanceDesc, onAppearance),
                 t.dp(DesignTokens.TOUCH_MIN),
                 t.dp(DesignTokens.TOUCH_MIN)
         );
@@ -100,12 +112,17 @@ public final class UiChrome {
         private float position;
 
         public FloatingTabDock(UiControls c, boolean access, int previous, Runnable updates, Runnable permissions) {
+            this(c, "应用更新", "权限设置", access, previous, updates, permissions);
+        }
+
+        public FloatingTabDock(UiControls c, String updatesLabel, String permissionsLabel,
+                               boolean access, int previous, Runnable updates, Runnable permissions) {
             super(c.t.context);
             this.t = c.t;
             setBackground(t.shape(t.bgSurface, DesignTokens.RADIUS_DOCK, t.borderHairline));
             c.pad(this, DesignTokens.SPACE_1, DesignTokens.SPACE_1);
-            addTab(c, "应用更新", R.drawable.ic_update, !access, updates);
-            addTab(c, "权限设置", R.drawable.ic_sliders, access, permissions);
+            addTab(c, updatesLabel, R.drawable.ic_update, !access, updates);
+            addTab(c, permissionsLabel, R.drawable.ic_sliders, access, permissions);
             float end = access ? 1f : 0f;
             position = end;
             if (previous >= 0 && previous != (int) end && ValueAnimator.areAnimatorsEnabled()) {

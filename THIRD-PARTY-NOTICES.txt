@@ -34,3 +34,14 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Dhizuku-API 2.5.1
+https://github.com/iamr0s/Dhizuku-API
+Distributed under the Apache License 2.0. See META-INF/licenses/Apache-2.0.txt in the APK.
+
+AndroidHiddenApiBypass 4.3
+https://github.com/LSPosed/AndroidHiddenApiBypass
+Distributed under the Apache License 2.0. See META-INF/licenses/Apache-2.0.txt in the APK.
+
+Protocol & feature references adapted with permission from BeiChen-CN/Trove:
+https://github.com/BeiChen-CN/Trove
