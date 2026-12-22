@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import static org.junit.Assert.*;
@@ -30,7 +31,11 @@ public class CatalogSourcesTest {
         static final Map<String,String> replies = new HashMap<>();
         static final List<String> requests = Collections.synchronizedList(new ArrayList<>());
         static final List<String> bodies = Collections.synchronizedList(new ArrayList<>());
-        static void reset() { replies.clear(); requests.clear(); bodies.clear(); }
+        static final List<String> urls = Collections.synchronizedList(new ArrayList<>());
+        static void reset() {
+            replies.clear(); requests.clear(); bodies.clear(); urls.clear();
+            GalaxyStore.clearEndpointCache();
+        }
 
         @Implementation protected static String text(String url, int limit) throws IOException {
             return reply(url, "");
@@ -38,12 +43,17 @@ public class CatalogSourcesTest {
         @Implementation protected static String post(String url, String type, String body, int limit) throws IOException {
             String operation = Uri.parse(url).getQueryParameter("reqId");
             if (operation != null) {
-                assertTrue(url.startsWith(GalaxyStore.ODS + "?"));
+                assertTrue("Unexpected Galaxy endpoint: " + url, url.contains("/ods.as?"));
                 assertTrue(body.contains("id=\"" + operation + "\""));
                 assertEquals("text/plain", type);
+                urls.add(url);
+                if ("2311".equals(operation) && !body.contains("name=\"versionCode\"") && replies.containsKey("2311:stateless")) {
+                    return reply("2311:stateless", body);
+                }
                 return reply(operation, body);
             }
             assertEquals(TencentStore.DETAIL, url); assertEquals("application/json", type);
+            urls.add(url);
             return reply(url, body);
         }
         private static String reply(String key, String body) throws IOException {
@@ -104,7 +114,113 @@ public class CatalogSourcesTest {
         Catalog.Release file = result.download(); assertEquals(FULL, file.url); assertEquals(2500, file.size);
         assertTrue(file.storeFileFor(HEALTH)); assertFalse(file.storeFileFor(Catalog.HEALTH_SERVICE));
         assertTrue(Http.bodies.get(2).contains("name=\"versionCode\">27</param>"));
-        assertTrue(Http.bodies.get(2).contains("deviceModel=\"" + android.os.Build.MODEL + "\""));
+        assertTrue(Http.bodies.get(2).contains("deviceModel=\"" + GalaxyStore.PRESET_MODEL + "\""));
+        assertTrue(Http.bodies.get(2).contains("deviceMakerName=\"samsung\""));
+        assertTrue(Http.bodies.get(2).contains("deviceMakerType=\"0\""));
+        assertTrue(Http.bodies.get(2).contains("oneUiVersion=" + GalaxyStore.ONE_UI_VERSION));
+        String savedId = RuntimeEnvironment.getApplication().getSharedPreferences("watch", 0).getString(GalaxyStore.PREF_INSTANCE_ID, "");
+        assertFalse(savedId.isEmpty());
+        assertTrue(Http.bodies.get(0).contains("sessionId=\"" + savedId + "\""));
+        assertTrue(Http.bodies.get(2).contains("sessionId=\"" + savedId + "\""));
+    }
+    @Test public void galaxySpoofsNonSamsungDeviceAndPreservesSamsungModel() {
+        assertFalse(GalaxyStore.isSamsungDevice("Xiaomi", "Redmi"));
+        assertTrue(GalaxyStore.isSamsungDevice("samsung", "samsung"));
+        assertTrue(GalaxyStore.isSamsungDevice("Other", "Samsung"));
+        assertEquals(GalaxyStore.PRESET_MODEL, GalaxyStore.requestModel("Xiaomi", "Redmi", "24031PN0DC"));
+        assertEquals("SM-S9380", GalaxyStore.requestModel("samsung", "samsung", "SM-S9380"));
+        assertEquals(GalaxyStore.PRESET_MODEL, GalaxyStore.requestModel("samsung", "samsung", "  "));
+        assertEquals("arm64-v8a", GalaxyStore.requestAbi64(new String[0]));
+        assertEquals("arm64-v8a:x86_64", GalaxyStore.requestAbi64(new String[]{"arm64-v8a", "x86_64"}));
+    }
+    @Test public void galaxyFallsBackToStateless2311WhenFreeOrderRejectsPreloadedApp() throws Exception {
+        product("0", false);
+        Http.replies.put("3010", "<SamsungProtocol><response id='3010' returnCode='4002'><errorInfo><errorString errorCode='4002'>preloaded</errorString></errorInfo></response></SamsungProtocol>");
+        Http.replies.put("2311:stateless", response("2311", fields("GUID", HEALTH, "downLoadURI", FULL, "contentsSize", "3200")));
+        Catalog.Release result = Catalog.check(RuntimeEnvironment.getApplication(), HEALTH, "", Catalog.Store.GALAXY, -1);
+        Catalog.Release file = result.download();
+        assertEquals(FULL, file.url);
+        assertEquals(3200, file.size);
+        assertEquals("3010", Http.requests.get(3));
+        assertEquals("2311:stateless", Http.requests.get(4));
+        assertFalse(Http.bodies.get(4).contains("versionCode"));
+    }
+    @Test public void galaxyFallsBackToChinaMirrorWhenNativeAndStatelessFail() throws Exception {
+        product("0", false);
+        Http.replies.put("3010", "<SamsungProtocol><response id='3010' returnCode='4002'/></SamsungProtocol>");
+        Http.replies.put("2311:stateless", "<SamsungProtocol><response id='2311' returnCode='4002'/></SamsungProtocol>");
+        Http.replies.put("2801", response("2801", fields("GUID", HEALTH, "downLoadURI", "http://cdn.example.org/full.apk", "contentsSize", "4100")));
+        Catalog.Release result = Catalog.check(RuntimeEnvironment.getApplication(), HEALTH, "", Catalog.Store.GALAXY, -1);
+        Catalog.Release file = result.download();
+        assertEquals(FULL, file.url);
+        assertEquals(4100, file.size);
+        assertEquals("2801", Http.requests.get(Http.requests.size() - 1));
+        assertFalse(Http.requests.contains("3013"));
+    }
+    @Test public void galaxyFallsBackToStateless2311WhenInstalled2311ReturnsPatch() throws Exception {
+        product("0", false);
+        Http.replies.put("2311", response("2311", fields("GUID", HEALTH, "downLoadURI", "https://cdn.example.org/delta.patch")));
+        Http.replies.put("2311:stateless", response("2311", fields("GUID", HEALTH, "downLoadURI", FULL, "contentsSize", "5100")));
+        Catalog.Release result = Catalog.check(RuntimeEnvironment.getApplication(), HEALTH, "", Catalog.Store.GALAXY, 27);
+        Catalog.Release file = result.download();
+        assertEquals(FULL, file.url);
+        assertEquals(5100, file.size);
+        assertEquals("2311", Http.requests.get(2));
+        assertEquals("2311:stateless", Http.requests.get(3));
+    }
+    @Test public void galaxyGlobalDiscoversAndCachesOdcEndpointWhileWearOsStaysChina() throws Exception {
+        android.content.Context context = RuntimeEnvironment.getApplication();
+        GalaxyStore.Region.save(context, GalaxyStore.Region.GLOBAL);
+        product("0", false);
+        Http.replies.put("2300", response("2300", fields("countryURL", "http://eu-odc.samsungapps.com/ods.as", "MCC", "310", "countryCode", "USA")));
+        Catalog.Release first = Catalog.check(context, HEALTH, "", Catalog.Store.GALAXY, 27);
+        assertEquals(31, first.code);
+        assertEquals("2300", Http.requests.get(0));
+        assertTrue(Http.urls.get(0).startsWith(GalaxyStore.GLOBAL_HUB + "?"));
+        assertTrue(Http.urls.get(1).startsWith("https://eu-odc.samsungapps.com/ods.as?"));
+        assertTrue(Http.bodies.get(1).contains("lang=\"en_US\""));
+        assertTrue(Http.bodies.get(1).contains("mcc=\"310\""));
+        assertTrue(Http.bodies.get(1).contains("csc=\"XAA\""));
+
+        // Second check reuses cached endpoint without another 2300 discovery call.
+        Http.requests.clear(); Http.bodies.clear(); Http.urls.clear();
+        GalaxyStore.clearEndpointCache();
+        Catalog.check(context, HEALTH, "", Catalog.Store.GALAXY, 27);
+        assertFalse(Http.requests.contains("2300"));
+        assertTrue(Http.urls.get(0).startsWith("https://eu-odc.samsungapps.com/ods.as?"));
+
+        // China Wear OS package always queries the China endpoint even in Global mode.
+        Http.requests.clear(); Http.bodies.clear(); Http.urls.clear();
+        String osId = fields("GUID", Catalog.OS, "productID", "00999");
+        Http.replies.put("2040", response("2040", osId));
+        Http.replies.put("2290", response("2290", osId + fields("price", "0", "version", "2.0", "versionCode", "20")));
+        Catalog.check(context, Catalog.OS, "", Catalog.Store.GALAXY, -1);
+        assertTrue(Http.urls.get(0).startsWith(GalaxyStore.ODS + "?"));
+        assertTrue(Http.bodies.get(0).contains("lang=\"zh_CN\""));
+        assertTrue(Http.bodies.get(0).contains("csc=\"CHC\""));
+    }
+    @Test public void galaxyBatchUpdateCheckQueries2389AndDownloadsDirectly() throws Exception {
+        android.content.Context context = RuntimeEnvironment.getApplication();
+        Map<String, Long> installed = new LinkedHashMap<>();
+        installed.put(HEALTH, 30L);
+        installed.put(Catalog.WEAR, 10L);
+        String updateRow = fields("GUID", HEALTH, "productID", "00251", "version", "4.0", "versionCode", "40", "contentsSize", "6200");
+        String sameRow = fields("GUID", Catalog.WEAR, "productID", "00252", "version", "1.0", "versionCode", "10");
+        Http.replies.put("2389", "<SamsungProtocol><response id='2389' returnCode='0'><list>" + updateRow + "</list><list>" + sameRow + "</list></response></SamsungProtocol>");
+        Http.replies.put("2311", response("2311", fields("GUID", HEALTH, "downLoadURI", FULL, "contentsSize", "6200")));
+
+        Map<String, Catalog.Release> found = Catalog.checkGalaxyBatch(context, installed);
+        assertEquals(1, found.size());
+        assertTrue(found.containsKey(HEALTH));
+        assertEquals("2389", Http.requests.get(0));
+        assertTrue(Http.bodies.get(0).contains(HEALTH + "@@30@1@N||" + Catalog.WEAR + "@@10@1@N"));
+
+        Catalog.Release file = found.get(HEALTH).download();
+        assertEquals(FULL, file.url);
+        assertEquals(6200, file.size);
+        assertTrue(file.storeFileFor(HEALTH));
+        assertEquals(2, Http.requests.size());
+        assertEquals("2311", Http.requests.get(1));
     }
     @Test public void galaxyFirstInstallChecksFreeOfferAgainBeforeRequestingFile() throws Exception {
         product("0.00", false); Http.replies.put("3010", response("3010", fields("downLoadURI", FULL)));

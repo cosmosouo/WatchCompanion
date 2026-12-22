@@ -186,6 +186,7 @@ final class Catalog {
         try {
             http.setRequestMethod("POST"); http.setDoOutput(true);
             http.setRequestProperty("Content-Type", type + "; charset=UTF-8");
+            if ("text/plain".equals(type)) http.setRequestProperty("Accept", "image/webp");
             http.setRequestProperty("User-Agent", "WatchCompanion/1.2 (Android)");
             byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
             http.setFixedLengthStreamingMode(bytes.length);
@@ -210,7 +211,7 @@ final class Catalog {
         if (plugin(id) && !source.isEmpty()) return custom(id, source);
         Release result;
         switch (store) {
-            case GALAXY: result = GalaxyStore.lookup(id, installedCode); break;
+            case GALAXY: result = GalaxyStore.lookup(context, id, installedCode); break;
             case TENCENT: result = TencentStore.lookup(id); break;
             case PLAY: result = GooglePlayStore.lookup(context, id); break;
             case APTOIDE: result = AptoideStore.lookup(id); break;
@@ -218,6 +219,21 @@ final class Catalog {
             default: throw new AssertionError(store);
         }
         return result.forStorePackage(id, store);
+    }
+    static Map<String, Release> checkGalaxyBatch(Context context, Map<String, Long> installedCodes) throws IOException {
+        Map<String, Long> eligible = new LinkedHashMap<>();
+        for (Map.Entry<String, Long> entry : installedCodes.entrySet()) {
+            String id = entry.getKey();
+            Long code = entry.getValue();
+            if (managed(id) && code != null && code > 0) eligible.put(id, code);
+        }
+        if (eligible.isEmpty()) return Collections.emptyMap();
+        Map<String, Release> raw = GalaxyStore.checkUpdates(context, eligible);
+        Map<String, Release> wrapped = new LinkedHashMap<>();
+        for (Map.Entry<String, Release> entry : raw.entrySet()) {
+            wrapped.put(entry.getKey(), entry.getValue().forStorePackage(entry.getKey(), Store.GALAXY));
+        }
+        return wrapped;
     }
     static Release checkPreferred(Context context, String id, String source, Store preferred, long installedCode) throws Exception {
         if (!source.isEmpty() || !managed(id)) return check(context, id, source, preferred, installedCode);
