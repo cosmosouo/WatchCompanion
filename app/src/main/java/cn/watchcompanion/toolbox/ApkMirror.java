@@ -1,6 +1,5 @@
 package cn.watchcompanion.toolbox;
 
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.net.Uri;
 import android.view.Gravity;
@@ -11,6 +10,8 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import cn.watchcompanion.toolbox.ui.DesignTokens;
+import cn.watchcompanion.toolbox.ui.UiChrome;
 import java.io.IOException;
 import java.net.URI;
 import java.util.Locale;
@@ -60,9 +61,10 @@ final class ApkMirror {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout body = ui.column();
         body.setBackgroundColor(ui.elevated);
+        UiChrome.applySafeInsets(body, 0, 0, 0, 0);
         LinearLayout header = ui.row();
         header.setGravity(Gravity.CENTER_VERTICAL);
-        ui.pad(header, 8, 2);
+        ui.controls.pad(header, DesignTokens.SPACE_3, DesignTokens.SPACE_2, DesignTokens.SPACE_2, DesignTokens.SPACE_2);
         body.addView(header);
         WebView browser = new WebView(ui.context);
         Runnable back = () -> {
@@ -70,17 +72,23 @@ final class ApkMirror {
             else dialog.dismiss();
         };
         header.addView(ui.button("返回", 0, false, back));
-        ui.gap(header, 10);
+        ui.gap(header, DesignTokens.SPACE_3);
         ui.weight(header, ui.type("APKMirror · " + Catalog.title(id), 16, ui.ink, 600));
         header.addView(ui.iconButton(R.drawable.ic_close, "关闭", dialog::dismiss));
+        ui.rule(body);
+        LinearLayout hintWrap = ui.column();
+        hintWrap.setBackgroundColor(ui.subtle);
+        ui.pad(hintWrap, DesignTokens.SPACE_4, DesignTokens.SPACE_2);
         TextView hint = ui.type("选择手机版的 Download APK。网页验证由网站提供，支持单个完整 APK。", 13, ui.muted, 400);
-        ui.pad(hint, 14, 8);
-        body.addView(hint);
+        hintWrap.addView(hint);
+        body.addView(hintWrap);
+        ui.rule(body);
         body.addView(browser, new LinearLayout.LayoutParams(CompanionUi.MATCH, 0, 1));
+        ui.rule(body);
         LinearLayout actions = ui.row();
-        ui.pad(actions, 10, 6);
+        ui.pad(actions, DesignTokens.SPACE_4, DesignTokens.SPACE_2);
         actions.addView(ui.button("刷新", 0, false, browser::reload));
-        ui.gap(actions, 10);
+        ui.gap(actions, DesignTokens.SPACE_3);
         actions.addView(ui.button("从文件选择 APK", R.drawable.ic_file, false, () -> {
             dialog.dismiss();
             pickFile.run();
@@ -108,21 +116,25 @@ final class ApkMirror {
             if (!singleApk(url, disposition, type)) {
                 hint.setText("请选择 Download APK。APKM、XAPK 和其他分包需要专用安装流程。");
                 hint.setTextColor(ui.warning);
+                hintWrap.setBackgroundColor(ui.warningSoft);
                 return;
             }
             try {
                 Catalog.Release file = Catalog.Release.fromApkMirror(id, url, size);
                 String sizeLabel = size > 0 ? "（" + Math.round(size / 1048576.0) + " MB）" : "";
-                new AlertDialog.Builder(ui.context).setTitle("从 APKMirror 下载" + sizeLabel)
-                        .setMessage(Catalog.title(id) + "\n" + id + "\n\n下载后由助手核对包名、版本和签名。")
-                        .setNegativeButton("取消", null).setPositiveButton("下载", (d, w) -> {
+                ui.modal("从 APKMirror 下载" + sizeLabel,
+                                Catalog.title(id) + "\n" + id + "\n\n下载后由助手核对包名、版本和签名。")
+                        .negative("取消", null)
+                        .positive("下载", () -> {
                             if (!dialog.isShowing()) return;
                             dialog.dismiss();
                             download.accept(file);
-                        }).show();
+                        })
+                        .show();
             } catch (IOException invalid) {
                 hint.setText(invalid.getMessage());
                 hint.setTextColor(ui.warning);
+                hintWrap.setBackgroundColor(ui.warningSoft);
             }
         });
         dialog.setOnDismissListener(ignored -> {

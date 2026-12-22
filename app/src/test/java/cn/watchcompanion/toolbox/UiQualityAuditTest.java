@@ -1,0 +1,229 @@
+package cn.watchcompanion.toolbox;
+
+import android.app.Dialog;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.os.Looper;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.ImageButton;
+import android.widget.RadioButton;
+import android.widget.Switch;
+import android.widget.TextView;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.shadows.ShadowDialog;
+import static org.junit.Assert.*;
+import static org.robolectric.Shadows.shadowOf;
+
+@RunWith(RobolectricTestRunner.class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = 35, instrumentedPackages = "cn.watchcompanion.toolbox", shadows = {CatalogSourcesTest.Http.class, GooglePlayDownloadsTest.Play.class})
+public class UiQualityAuditTest {
+    private SharedPreferences prefs;
+
+    @Before
+    public void setUp() {
+        CatalogSourcesTest.Http.reset();
+        GooglePlayDownloadsTest.Play.reset();
+        prefs = RuntimeEnvironment.getApplication().getSharedPreferences("watch", 0);
+        prefs.edit().clear().commit();
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-xxhdpi")
+    public void phoneLightAndDarkScreensPassLayoutTouchAndCaptureChecks() throws Exception {
+        prefs.edit().putString("appearance", "light").commit();
+        ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup();
+        try {
+            MainActivity activity = controller.get();
+            View content = layoutAt(activity, 390, 844);
+            assertTouchTargetsAndBounds(content, activity.getResources().getDisplayMetrics().density);
+            capture(content, "updates-light.png");
+
+            click(content, "更新源");
+            Dialog sheet = ShadowDialog.getLatestDialog();
+            assertNotNull(sheet);
+            assertTrue(sheet.isShowing());
+            View sheetDecor = sheet.getWindow().getDecorView();
+            layoutView(sheetDecor, Math.round(390 * activity.getResources().getDisplayMetrics().density),
+                    Math.round(620 * activity.getResources().getDisplayMetrics().density));
+            assertTouchTargetsAndBounds(sheetDecor, activity.getResources().getDisplayMetrics().density);
+            capture(sheetDecor, "store-sheet-light.png");
+            sheet.dismiss();
+            shadowOf(Looper.getMainLooper()).idle();
+
+            click(content, "权限设置");
+            View accessContent = layoutAt(activity, 390, 844);
+            assertTouchTargetsAndBounds(accessContent, activity.getResources().getDisplayMetrics().density);
+            capture(accessContent, "access-light.png");
+        } finally {
+            controller.pause().stop().destroy();
+        }
+
+        prefs.edit().putString("appearance", "dark").commit();
+        ActivityController<MainActivity> darkController = Robolectric.buildActivity(MainActivity.class).setup();
+        try {
+            MainActivity activity = darkController.get();
+            View updatesDark = layoutAt(activity, 390, 844);
+            assertTouchTargetsAndBounds(updatesDark, activity.getResources().getDisplayMetrics().density);
+            capture(updatesDark, "updates-dark.png");
+
+            click(updatesDark, "权限设置");
+            View accessDark = layoutAt(activity, 390, 844);
+            assertTouchTargetsAndBounds(accessDark, activity.getResources().getDisplayMetrics().density);
+            capture(accessDark, "access-dark.png");
+        } finally {
+            darkController.pause().stop().destroy();
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xxhdpi")
+    public void compactScreenWithLargeFontHasNoOverflowOrSmallTouchTargets() throws Exception {
+        prefs.edit().putString("appearance", "light").commit();
+        Configuration cfg = RuntimeEnvironment.getApplication().getResources().getConfiguration();
+        cfg.fontScale = 1.3f;
+        RuntimeEnvironment.getApplication().getResources().updateConfiguration(
+                cfg, RuntimeEnvironment.getApplication().getResources().getDisplayMetrics());
+
+        ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup();
+        try {
+            MainActivity activity = controller.get();
+            View content = layoutAt(activity, 320, 568);
+            assertTouchTargetsAndBounds(content, activity.getResources().getDisplayMetrics().density);
+            capture(content, "updates-compact.png");
+
+            click(content, "权限设置");
+            View access = layoutAt(activity, 320, 568);
+            assertTouchTargetsAndBounds(access, activity.getResources().getDisplayMetrics().density);
+        } finally {
+            cfg.fontScale = 1.0f;
+            RuntimeEnvironment.getApplication().getResources().updateConfiguration(
+                    cfg, RuntimeEnvironment.getApplication().getResources().getDisplayMetrics());
+            controller.pause().stop().destroy();
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w720dp-h960dp-xxhdpi")
+    public void tabletScreenCentersContentWithinMaxWidth() throws Exception {
+        prefs.edit().putString("appearance", "light").commit();
+        ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup();
+        try {
+            MainActivity activity = controller.get();
+            float density = activity.getResources().getDisplayMetrics().density;
+            View content = layoutAt(activity, 720, 960);
+            assertTouchTargetsAndBounds(content, density);
+            ViewGroup root = (ViewGroup) ((ViewGroup) content).getChildAt(0);
+            assertTrue("Tablet header should be constrained to <= 640dp",
+                    root.getChildAt(0).getWidth() <= Math.round(640 * density) + 2);
+            capture(content, "updates-tablet.png");
+        } finally {
+            controller.pause().stop().destroy();
+        }
+    }
+
+    private static View layoutAt(MainActivity activity, int widthDp, int heightDp) {
+        float density = activity.getResources().getDisplayMetrics().density;
+        View content = activity.findViewById(android.R.id.content);
+        layoutView(content, Math.round(widthDp * density), Math.round(heightDp * density));
+        return content;
+    }
+
+    private static void layoutView(View view, int widthPx, int heightPx) {
+        view.measure(
+                View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(heightPx, View.MeasureSpec.EXACTLY)
+        );
+        view.layout(0, 0, widthPx, heightPx);
+    }
+
+    private static void assertTouchTargetsAndBounds(View root, float density) {
+        int minTouchPx = Math.round(48 * density) - 2;
+        List<String> violations = new ArrayList<>();
+        inspect(root, root.getWidth(), minTouchPx, violations);
+        assertTrue("UI quality violations:\n" + String.join("\n", violations), violations.isEmpty());
+    }
+
+    private static void inspect(View view, int rootWidth, int minTouchPx, List<String> violations) {
+        if (view.getVisibility() != View.VISIBLE) return;
+        if (view instanceof Button || view instanceof ImageButton || view instanceof Switch
+                || view instanceof RadioButton || view instanceof CheckBox) {
+            if (view.getHeight() < minTouchPx || view.getWidth() < minTouchPx) {
+                violations.add("Small touch target: " + describe(view) + " = " + view.getWidth() + "x" + view.getHeight());
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            int limit = group.getWidth();
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View child = group.getChildAt(i);
+                if (child.getVisibility() != View.VISIBLE) continue;
+                if (limit > 0 && child.getRight() > limit + 2) {
+                    violations.add("Horizontal overflow: " + describe(child) + " right=" + child.getRight() + " > parent=" + limit);
+                }
+                inspect(child, rootWidth, minTouchPx, violations);
+            }
+        }
+    }
+
+    private static String describe(View v) {
+        if (v instanceof TextView) return v.getClass().getSimpleName() + "('" + ((TextView) v).getText() + "')";
+        if (v.getContentDescription() != null) return v.getClass().getSimpleName() + "(@" + v.getContentDescription() + ")";
+        return v.getClass().getSimpleName();
+    }
+
+    private static void capture(View view, String fileName) throws Exception {
+        int w = Math.max(1, view.getWidth());
+        int h = Math.max(1, view.getHeight());
+        Bitmap bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        view.draw(canvas);
+        File dir = new File("build/reports/ui-screenshots");
+        dir.mkdirs();
+        try (FileOutputStream out = new FileOutputStream(new File(dir, fileName))) {
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
+        } finally {
+            bitmap.recycle();
+        }
+    }
+
+    private static void click(View parent, String label) {
+        View target = find(parent, label);
+        assertNotNull(label, target);
+        while (!target.isClickable()) target = (View) target.getParent();
+        assertTrue(target.isEnabled());
+        target.performClick();
+        shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    private static View find(View v, String label) {
+        if ((v instanceof TextView && label.contentEquals(((TextView) v).getText())) || label.equals(v.getContentDescription())) {
+            return v;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) v;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View match = find(group.getChildAt(i), label);
+                if (match != null) return match;
+            }
+        }
+        return null;
+    }
+}

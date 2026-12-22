@@ -179,4 +179,20 @@ public class StoreSelectionTest {
         assertFalse(PermissionRules.canMirror(Catalog.MONITOR));
         assertTrue(PermissionRules.canGrant("com.samsung.wearable.watchuniteplugin", PermissionRules.PHONE));
     }
+    @Test public void galaxyRegionTogglePersistsAndUpdatesSourceLabel() {
+        launch();
+        assertEquals(GalaxyStore.Region.CHINA, GalaxyStore.Region.saved(activity));
+        assertNotNull(find(root(), "三星 Galaxy Store"));
+        click(root(), "更新源");
+        Switch globalSwitch = (Switch)find(dialog(), "三星商店使用国际区");
+        assertNotNull(globalSwitch);
+        assertFalse(globalSwitch.isChecked());
+        click(dialog(), "三星商店使用国际区");
+        assertEquals(GalaxyStore.Region.GLOBAL, GalaxyStore.Region.saved(activity));
+        click(dialog(), "关闭");
+        assertNotNull(find(root(), "三星 Galaxy Store（国际区）"));
+        close();
+        launch();
+        assertNotNull(find(root(), "三星 Galaxy Store（国际区）"));
+    }
 }
