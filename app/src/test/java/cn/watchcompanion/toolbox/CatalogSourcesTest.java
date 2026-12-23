@@ -329,6 +329,25 @@ public class CatalogSourcesTest {
         assertTrue(StoreListing.parse(HEALTH, html.replace(cdn, FULL)).listingOnly);
         assertThrows(IOException.class, () -> StoreListing.parse(Catalog.WEAR, html));
     }
+    @Test public void publicGalaxyPageAcceptsInternationalAndAppQueryUrls() throws Exception {
+        String id = Catalog.MONITOR;
+        String intlHtml = "<link rel='canonical' href='https://galaxystore.samsung.com/detail/" + id + "'>"
+                + "<meta property='og:title' content='Samsung Health Monitor'>"
+                + "<meta property='og:url' content='https://galaxystore.samsung.com/detail/" + id + "'>";
+        Catalog.Release intl = StoreListing.parse(id, intlHtml);
+        assertTrue(intl.listingOnly);
+
+        String queryHtml = "<link rel='canonical' href='https://apps.samsung.com/appquery/appDetail.as?appId=" + id + "&cId=000007000001'>"
+                + "<meta property='og:title' content='Samsung Health Monitor'>"
+                + "<meta property='og:url' content='https://apps.samsung.com/appquery/appDetail.as?appId=" + id + "'>";
+        Catalog.Release query = StoreListing.parse(id, queryHtml);
+        assertTrue(query.listingOnly);
+
+        assertThrows(IOException.class, () -> StoreListing.parse(Catalog.WEAR, intlHtml));
+        assertThrows(IOException.class, () -> StoreListing.parse(Catalog.WEAR, queryHtml));
+        assertThrows(IOException.class, () -> StoreListing.parse(id,
+                "<meta property='og:title' content='Fake'><meta property='og:url' content='https://evil.example.com/detail/" + id + "'>"));
+    }
     @Test public void pluginOverrideTakesPrecedenceForAllStores() throws Exception {
         String url = "https://example.org/latest.json";
         Http.replies.put(url, new JSONObject().put("packageName", PLUGIN).put("versionName", "2").put("versionCode", 45)

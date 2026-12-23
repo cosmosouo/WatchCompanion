@@ -636,7 +636,17 @@ public final class MainActivity extends Activity {
                 && (local == null || !release.name.equals(local.versionName) || release.code > local.getLongVersionCode())) {
             String version = release.name.isEmpty() || (local != null && release.name.equals(local.versionName)) ? "版本号 " + release.code : release.name;
             u.gap(label, 4);
-            label.addView(u.mono("来源 " + version, 12, u.accent));
+            boolean lowerThanLocal = local != null && release.code > 0 && release.code < local.getLongVersionCode();
+            if (lowerThanLocal) {
+                boolean cnGalaxy = release.store == Catalog.Store.GALAXY
+                        && GalaxyStore.Region.saved(this) == GalaxyStore.Region.CHINA;
+                String note = cnGalaxy
+                        ? "来源 " + version + "（低于本机，可切国际区或历史回退）"
+                        : "来源 " + version + "（低于本机）";
+                label.addView(u.type(note, 12, u.tertiary, 400));
+            } else {
+                label.addView(u.mono("来源 " + version, 12, u.accent));
+            }
         }
         detail.setContentDescription(name + "，" + subtitle + "，查看详情和更多操作");
         u.tappable(detail, android.graphics.Color.TRANSPARENT, DesignTokens.RADIUS_CONTROL, () -> appSheet(id));
@@ -702,6 +712,15 @@ public final class MainActivity extends Activity {
         if (issues.containsKey(id)) {
             u.gap(sheet.body, DesignTokens.SPACE_3);
             sheet.body.addView(u.controls.inlineAlert(issues.get(id), u.warning, u.warningSoft), CompanionUi.MATCH, CompanionUi.WRAP);
+        } else if (release != null && !release.listingOnly && local != null
+                && release.code > 0 && release.code < local.getLongVersionCode()) {
+            boolean cnGalaxy = release.store == Catalog.Store.GALAXY
+                    && GalaxyStore.Region.saved(this) == GalaxyStore.Region.CHINA;
+            String hint = cnGalaxy
+                    ? "当前来源最新版本号低于本机已装版本，可前往「设置 → 三星商店国际区」切换区域，或使用下方「历史版本回退」。"
+                    : "当前来源最新版本号低于本机已装版本，如需安装旧版本可使用下方「历史版本回退」。";
+            u.gap(sheet.body, DesignTokens.SPACE_3);
+            sheet.body.addView(u.controls.inlineAlert(hint, u.info, u.infoSoft), CompanionUi.MATCH, CompanionUi.WRAP);
         }
         u.gap(sheet.body, DesignTokens.SPACE_3);
         AppAction action = rowAction(id, local, release);

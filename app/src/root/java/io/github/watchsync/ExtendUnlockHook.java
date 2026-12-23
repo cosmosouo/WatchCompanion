@@ -1,6 +1,7 @@
 package io.github.watchsync;
 
 import android.annotation.SuppressLint;
+import android.app.Activity;
 import android.app.Application;
 import android.app.Instrumentation;
 import android.app.KeyguardManager;
@@ -90,6 +91,7 @@ final class ExtendUnlockHook {
                         .setComponent(new ComponentName(GOOGLE_PLAY_SERVICES, GOOGLE_ENTRY))
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     context.startActivity(target);
+                    if (isOrderedBroadcast()) setResultCode(Activity.RESULT_OK);
                 } catch (Throwable failed) {
                     Log.w(TAG, "SystemUI failed to launch Extend Unlock", failed);
                 }

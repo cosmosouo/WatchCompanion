@@ -12,10 +12,15 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.provider.Settings;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.TimeUnit;
 
 final class ExtendUnlockSettings {
     private static final String GOOGLE_PLAY_SERVICES = "com.google.android.gms";
     private static final String GOOGLE_ENTRY = "com.google.android.gms.trustagent.TrustAgentSearchEntryPointActivity";
+    private static final String GOOGLE_COMPONENT = GOOGLE_PLAY_SERVICES + "/" + GOOGLE_ENTRY;
     private static final byte[] GOOGLE_CERTIFICATE = decodeHex(PairingPolicy.GOOGLE_SIGNER);
 
     private ExtendUnlockSettings() {}
@@ -66,6 +71,36 @@ final class ExtendUnlockSettings {
             return true;
         } catch (SecurityException ignored) {
             return false;
+        }
+    }
+
+    static boolean openViaRoot(Context context) {
+        if (!hasGoogleEntry(context)) return false;
+        Process proc = null;
+        try {
+            int userId = android.os.Process.myUid() / 100_000;
+            proc = new ProcessBuilder("su", "-c", "am start --user " + userId + " -n " + GOOGLE_COMPONENT)
+                    .redirectErrorStream(true)
+                    .start();
+            StringBuilder output = new StringBuilder();
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    output.append(line).append('\n');
+                }
+            }
+            if (!proc.waitFor(5, TimeUnit.SECONDS)) {
+                proc.destroyForcibly();
+                return false;
+            }
+            String text = output.toString();
+            return proc.exitValue() == 0 && text.contains("Starting:")
+                    && !text.contains("Error:") && !text.contains("Exception");
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (proc != null) proc.destroy();
         }
     }
 

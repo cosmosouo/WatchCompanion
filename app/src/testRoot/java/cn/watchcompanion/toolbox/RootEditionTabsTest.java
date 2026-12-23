@@ -49,6 +49,26 @@ public class RootEditionTabsTest {
         assertTrue("Sync tab should show Messages category", syncTexts.contains("短信通信"));
         assertTrue("Sync tab should show System Apps category", syncTexts.contains("系统应用联动"));
         assertTrue("Sync tab should show Watch Camera category", syncTexts.contains("手表相机控制"));
+        assertTrue("Sync tab should always show Camera Controller recovery guide entry",
+                syncTexts.contains("如何开启 / 恢复手表「相机控制器」"));
+
+        View guideRow = findClickableContainingText(activity.getWindow().getDecorView(),
+                "如何开启 / 恢复手表「相机控制器」");
+        assertTrue("Camera Controller recovery guide row should be clickable", guideRow != null);
+        guideRow.performClick();
+        shadowOf(Looper.getMainLooper()).idle();
+        android.app.Dialog dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        assertTrue("Camera Controller recovery guide sheet should open", dialog != null && dialog.isShowing());
+        String guideTexts = collectText(dialog.getWindow().getDecorView());
+        assertTrue("Guide sheet should show reset warning", guideTexts.contains("需重置手表后重新配对才能恢复"));
+        assertTrue("Guide sheet should show step 1", guideTexts.contains("1. 重置前确认模块已启用并按需备份"));
+        assertTrue("Guide sheet should show step 2", guideTexts.contains("2. 重置手表并使用当前手机重新配对"));
+        assertTrue("Guide sheet should show step 3", guideTexts.contains("3. 开启蓝牙预览并开始使用"));
+        assertTrue("Guide sheet should link Galaxy Wearable", guideTexts.contains("打开 Galaxy Wearable"));
+        assertTrue("Guide sheet should link Mi Camera permission", guideTexts.contains("小米相机权限"));
+        assertTrue("Guide sheet should link Watch Plugin permission", guideTexts.contains("Galaxy Watch 插件权限"));
+        dialog.dismiss();
+        shadowOf(Looper.getMainLooper()).idle();
 
         activity.switchToTab(2);
         shadowOf(Looper.getMainLooper()).idle();
@@ -109,5 +129,23 @@ public class RootEditionTabsTest {
                 walk(group.getChildAt(i), out);
             }
         }
+    }
+
+    private static View findClickableContainingText(View root, String target) {
+        if (root instanceof TextView tv && tv.getText() != null
+                && tv.getText().toString().contains(target)) {
+            View current = root;
+            while (current != null) {
+                if (current.isClickable()) return current;
+                current = current.getParent() instanceof View parent ? parent : null;
+            }
+        }
+        if (root instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View found = findClickableContainingText(group.getChildAt(i), target);
+                if (found != null) return found;
+            }
+        }
+        return null;
     }
 }

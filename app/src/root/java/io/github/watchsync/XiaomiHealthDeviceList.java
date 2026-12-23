@@ -20,8 +20,9 @@ final class XiaomiHealthDeviceList {
     static final String WATCH_MODEL = "samsung.galaxy.watch";
     private static volatile boolean pretendCurrent;
     private static final String ADD_NEW_DID = "did-1";
+    static final String OTHER_TAB_ADD_NEW_DID = "did-add-new";
     private static final int CONNECT_STATUS_CONNECTED = 3;
-    private static final int ECO_CONNECT_STATUS_CONNECTED = 2;
+    private static final int ECO_CONNECT_STATUS_CONNECTED = 3;
     private static final int CONNECT_STATUS_DISCONNECTED = 0;
     private static final int THIRD_PARTY_DEVICE_TYPE = 5;
 
@@ -182,20 +183,42 @@ final class XiaomiHealthDeviceList {
             return count;
         });
 
-        module.hook(Reflect.method(vmClass, "updateDeviceItemsOnMain")).intercept(chain -> {
-            Object result = chain.proceed();
-            WatchModule.safely("inject watch into OtherDeviceTabV4ViewModel", () -> {
-                WatchDeviceState state = queryState(app);
-                Object itemsObj = Reflect.invoke(chain.getThisObject(), "getItems", new Class<?>[0]);
-                if (!(itemsObj instanceof List<?> rawList)) return;
-                @SuppressWarnings("unchecked")
-                List<Object> items = (List<Object>) rawList;
-                removeSynthetic(items);
-                if (!state.visible()) return;
-                items.add(buildEcoDeviceDetail(ecoDetailClass, state));
+        boolean hookedCoroutine = false;
+        try {
+            Class<?> updateCoroutine = Reflect.type(loader,
+                "com.xiaomi.fitness.eco.device.manager.ui.tab.OtherDeviceTabV4ViewModel$updateDeviceItemsOnMain$1");
+            module.hook(Reflect.method(updateCoroutine, "invokeSuspend", Object.class)).intercept(chain -> {
+                Object result = chain.proceed();
+                WatchModule.safely("inject watch into OtherDeviceTabV4ViewModel coroutine", () -> {
+                    Object vm = Reflect.get(chain.getThisObject(), "this$0");
+                    if (vm != null) injectWatchIntoOtherTab(app, vm, ecoDetailClass);
+                });
+                return result;
             });
-            return result;
-        });
+            hookedCoroutine = true;
+        } catch (ReflectiveOperationException ignored) { }
+
+        if (!hookedCoroutine) {
+            module.hook(Reflect.method(vmClass, "updateDeviceItemsOnMain")).intercept(chain -> {
+                Object result = chain.proceed();
+                WatchModule.safely("inject watch into OtherDeviceTabV4ViewModel", () ->
+                    injectWatchIntoOtherTab(app, chain.getThisObject(), ecoDetailClass));
+                return result;
+            });
+        }
+
+        WatchModule.safely("Xiaomi Health eco device status text", () ->
+            module.hook(Reflect.method(ecoDetailClass, "getDes")).intercept(chain -> {
+                Object detail = chain.getThisObject();
+                if (isSynthetic(detail)) {
+                    try {
+                        Object text = Reflect.get(detail, "statusText");
+                        if (text instanceof String s && !s.isBlank()) return s;
+                    } catch (ReflectiveOperationException ignored) { }
+                    return queryState(app).statusText();
+                }
+                return chain.proceed();
+            }));
 
         for (Method m : fragmentClass.getDeclaredMethods()) {
             Class<?>[] params = m.getParameterTypes();
@@ -217,6 +240,26 @@ final class XiaomiHealthDeviceList {
                     return chain.proceed();
                 });
             }
+        }
+    }
+
+    private static void injectWatchIntoOtherTab(Context app, Object vm, Class<?> ecoDetailClass)
+            throws ReflectiveOperationException {
+        WatchDeviceState state = queryState(app);
+        Object itemsObj = Reflect.invoke(vm, "getItems", new Class<?>[0]);
+        if (!(itemsObj instanceof List<?> rawList)) return;
+        @SuppressWarnings("unchecked")
+        List<Object> items = (List<Object>) rawList;
+        removeSynthetic(items);
+        if (!state.visible()) return;
+        removeEmptyPlaceholder(items);
+        items.add(0, buildEcoDeviceDetail(ecoDetailClass, state));
+    }
+
+    private static void removeEmptyPlaceholder(List<Object> items) {
+        for (int i = items.size() - 1; i >= 0; i--) {
+            String did = readDid(items.get(i));
+            if (OTHER_TAB_ADD_NEW_DID.equals(did)) items.remove(i);
         }
     }
 

@@ -328,11 +328,13 @@ final class EditionCapabilities {
                         "打开 Galaxy Watch 插件应用信息页并允许附近设备权限",
                         () -> activity.openAppDetails(watchPlugin));
             }
-            u.gap(camCard, DesignTokens.SPACE_2);
-            u.linkRow(camCard, R.drawable.ic_file, "手表相机控制器配置指南",
-                    "查看首次启用取景、权限与防后台拦截步骤",
-                    () -> showWatchCameraGuideSheet(activity, u, watchPlugin));
         }
+        u.gap(camCard, DesignTokens.SPACE_2);
+        u.rule(camCard);
+        u.gap(camCard, DesignTokens.SPACE_1);
+        u.linkRow(camCard, R.drawable.ic_file, "如何开启 / 恢复手表「相机控制器」",
+                "首次未启用模块配对后消失？查看重置恢复步骤与权限检查",
+                () -> showWatchCameraGuideSheet(activity, u, watchPlugin));
     }
 
     private static LinearLayout startCategoryCard(MainActivity activity, LinearLayout page, CompanionUi u,
@@ -528,9 +530,9 @@ final class EditionCapabilities {
         boolean lockSet = WatchSyncFacade.isScreenLockSet(activity);
         String extendSummary = canExtend && !lockSet
                 ? "需先设置手机锁屏密码后才能配置蓝牙手表信任解锁"
-                : (canExtend ? "将 Galaxy Watch 添加为可信设备，靠近手机时保持解锁"
-                : (hasGmsEntry && !sysUiScoped ? "需在 LSPosed 勾选「系统界面（SystemUI）」作用域以唤起入口"
-                : "当前设备未检测到 Google Play 服务 Extend Unlock 入口"));
+                : (!hasGmsEntry ? "当前设备未检测到 Google Play 服务 Extend Unlock 入口"
+                : (!sysUiScoped ? "点击可通过 Root 唤起；需勾选 LSPosed「系统界面」并重启以维持锁屏解锁状态"
+                : "将 Galaxy Watch 添加为可信设备，靠近手机时保持解锁"));
         u.linkRow(secCard, R.drawable.ic_shield, "打开 Extend Unlock（可信设备解锁）",
                 extendSummary, () -> {
                     if (canExtend && !lockSet) {
@@ -539,12 +541,14 @@ final class EditionCapabilities {
                         }
                         return;
                     }
-                    if (!WatchSyncFacade.openExtendUnlock(activity)) {
-                        activity.alert("无法打开 Extend Unlock",
-                                hasGmsEntry && !sysUiScoped
-                                        ? "请在 LSPosed 勾选「系统界面（com.android.systemui）」作用域并重启系统界面后再试。"
-                                        : "未检测到可用的 Google Play Services Extend Unlock 入口。");
-                    }
+                    WatchSyncFacade.openExtendUnlockAsync(activity, ok -> {
+                        if (!ok) {
+                            activity.alert("无法打开 Extend Unlock",
+                                    hasGmsEntry
+                                            ? "请确认已授予 Root 权限，或在 LSPosed 勾选「系统界面（com.android.systemui）」并重启系统界面后再试。"
+                                            : "未检测到可用的 Google Play Services Extend Unlock 入口。");
+                        }
+                    });
                 });
     }
 
@@ -740,19 +744,66 @@ final class EditionCapabilities {
     }
 
     private static void showWatchCameraGuideSheet(MainActivity activity, CompanionUi u, String watchPlugin) {
-        UiOverlays.BottomSheet sheet = u.sheet("手表相机控制器指南");
-        LinearLayout box = u.controls.card(u.subtle, u.border, DesignTokens.SPACE_3, DesignTokens.SPACE_3);
-        sheet.body.addView(box, CompanionUi.MATCH, CompanionUi.WRAP);
-        box.addView(u.type("1. 确认在 LSPosed 中已勾选「小米相机」与当前 Galaxy Watch 插件作用域，并重启对应应用。\n"
-                + "2. 为小米相机和 Galaxy Watch 插件都授予「附近设备（蓝牙连接）」权限。\n"
-                + "3. 在「权限设置」执行一次 Root 一键配对准备，确保允许后台弹出界面与自启动。\n"
-                + "4. 打开手表上的「相机控制器」即可自动拉起小米相机并建立蓝牙实时取景与远程快门。", 13, u.ink, 400));
-        u.gap(sheet.body, DesignTokens.SPACE_3);
-        sheet.body.addView(u.button("打开小米相机权限页", R.drawable.ic_sliders, true,
-                () -> activity.openAppDetails("com.android.camera")), CompanionUi.MATCH, CompanionUi.WRAP);
-        u.gap(sheet.body, DesignTokens.SPACE_2);
-        sheet.body.addView(u.controls.ghostButton("打开手表插件权限页", R.drawable.ic_sliders,
-                () -> activity.openAppDetails(watchPlugin)), CompanionUi.MATCH, CompanionUi.WRAP);
+        UiOverlays.BottomSheet sheet = u.sheet("如何开启手表「相机控制器」");
+
+        LinearLayout noticeCard = u.controls.card(u.warningSoft, u.border, DesignTokens.SPACE_4, DesignTokens.SPACE_3);
+        sheet.body.addView(noticeCard, CompanionUi.MATCH, CompanionUi.WRAP);
+        noticeCard.addView(u.type("需重置手表后重新配对才能恢复", 15, u.warning, 650));
+        u.gap(noticeCard, DesignTokens.SPACE_1);
+        noticeCard.addView(u.type(
+                "若手表在未启用「星表互联 Root」时完成了首次配对，手表插件会向手表发送禁用指令，将平台签名的「相机控制器」整个系统应用永久停用。"
+                        + "普通 ADB 命令无法重新启用它，必须重置手表并在本模块已启用状态下重新配对才能恢复。",
+                13, u.ink, 400));
+
+        u.section(sheet.body, "重置并开启步骤");
+        LinearLayout stepsCard = u.controls.surfaceCard(DesignTokens.SPACE_4, DesignTokens.SPACE_3);
+        sheet.body.addView(stepsCard, CompanionUi.MATCH, CompanionUi.WRAP);
+        addGuideStep(stepsCard, u,
+                "1. 重置前确认模块已启用并按需备份",
+                "确认 LSPosed 已启用「星表互联 Root」并勾选 Galaxy Watch 插件与小米相机作用域，在「系统联动 → 手表相机控制」打开总开关，并在 Galaxy Wearable 中按需备份手表数据。");
+        u.gap(stepsCard, DesignTokens.SPACE_3);
+        addGuideStep(stepsCard, u,
+                "2. 重置手表并使用当前手机重新配对",
+                "在手表进入「设置 → 常规 → 重置」（或在 Galaxy Wearable 的手表设置中重置），完成后重新与当前手机配对。配对期间本模块会自动拦截禁用指令并下发支持信息，配对后手表应用列表即会保留「相机控制器」（同时也会直接保留「三星信息」）。");
+        u.gap(stepsCard, DesignTokens.SPACE_3);
+        addGuideStep(stepsCard, u,
+                "3. 开启蓝牙预览并开始使用",
+                "配对完成后在「系统联动 → 手表相机控制」开启「蓝牙 H.264 实时取景推流」，解锁手机并将小米相机保持在前台拍照模式，即可在手表上打开「相机控制器」使用。");
+        u.gap(stepsCard, DesignTokens.SPACE_3);
+        u.rule(stepsCard);
+        u.gap(stepsCard, DesignTokens.SPACE_1);
+        u.linkRow(stepsCard, R.drawable.ic_watch, "打开 Galaxy Wearable",
+                "前往备份手表数据、重置或重新配对",
+                () -> launchPackage(activity, Catalog.WEAR));
+
+        u.section(sheet.body, "检查附近设备权限");
+        LinearLayout permCard = u.controls.surfaceCard(DesignTokens.SPACE_4, DesignTokens.SPACE_2);
+        sheet.body.addView(permCard, CompanionUi.MATCH, CompanionUi.WRAP);
+        u.linkRow(permCard, R.drawable.ic_sliders, "小米相机权限",
+                "打开小米相机应用信息，确认已允许「附近的设备」权限。",
+                () -> activity.openAppDetails("com.android.camera"));
+        u.insetRule(permCard, DesignTokens.SPACE_1);
+        String pluginPkg = resolveInstalledPackage(activity, watchPlugin, Catalog.WEAR);
+        u.linkRow(permCard, R.drawable.ic_plugin, "Galaxy Watch 插件权限",
+                "打开 Galaxy Watch 插件应用信息，确认已允许「附近的设备」权限。",
+                () -> activity.openAppDetails(pluginPkg));
+
         activity.showSheet(sheet, () -> showWatchCameraGuideSheet(activity, u, watchPlugin));
+    }
+
+    private static void addGuideStep(LinearLayout card, CompanionUi u, String title, String detail) {
+        card.addView(u.type(title, 14, u.ink, 650));
+        u.gap(card, DesignTokens.SPACE_1);
+        card.addView(u.type(detail, 13, u.muted, 400));
+    }
+
+    private static String resolveInstalledPackage(MainActivity activity, String preferred, String fallback) {
+        if (preferred != null && !preferred.isEmpty()) {
+            try {
+                activity.getPackageManager().getPackageInfo(preferred, 0);
+                return preferred;
+            } catch (Exception ignored) {}
+        }
+        return fallback;
     }
 }

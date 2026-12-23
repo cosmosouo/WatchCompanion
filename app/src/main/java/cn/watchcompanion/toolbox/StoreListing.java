@@ -27,10 +27,32 @@ final class StoreListing {
     }
     private static boolean matches(String url, String id) {
         try {
-            URI actual = URI.create(url), expected = URI.create(Catalog.Store.GALAXY.page(id));
-            return "https".equalsIgnoreCase(actual.getScheme()) && expected.getHost().equalsIgnoreCase(actual.getHost())
-                    && actual.getUserInfo() == null && (actual.getPort() == -1 || actual.getPort() == 443) && expected.getPath().equals(actual.getPath());
+            URI actual = URI.create(url);
+            if (!"https".equalsIgnoreCase(actual.getScheme()) || actual.getUserInfo() != null
+                    || (actual.getPort() != -1 && actual.getPort() != 443) || actual.getHost() == null) {
+                return false;
+            }
+            String host = actual.getHost().toLowerCase(Locale.ROOT);
+            String path = actual.getPath();
+            if (("apps.galaxyappstore.com".equals(host) || "galaxystore.samsung.com".equals(host))
+                    && ("/detail/" + id).equals(path)) {
+                return true;
+            }
+            if ("apps.samsung.com".equals(host) && "/appquery/appDetail.as".equals(path)) {
+                return id.equals(queryParam(actual.getRawQuery(), "appId"));
+            }
+            return false;
         } catch (IllegalArgumentException e) { return false; }
+    }
+    private static String queryParam(String rawQuery, String key) {
+        if (rawQuery == null || rawQuery.isEmpty()) return "";
+        for (String pair : rawQuery.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0) continue;
+            String name = pair.substring(0, eq);
+            if (key.equalsIgnoreCase(name)) return pair.substring(eq + 1);
+        }
+        return "";
     }
     static Catalog.Release parse(String id, String html) throws IOException {
         String canonical = "", og = "", title = "", iconUrl = "";

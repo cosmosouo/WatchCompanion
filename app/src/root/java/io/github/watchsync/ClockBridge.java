@@ -172,7 +172,7 @@ final class ClockBridge {
             if (cursor == null) throw new IllegalStateException("No Clock cursor");
             while (cursor.moveToNext()) {
                 int phoneId = cursor.getInt(0);
-                if (phoneId < 0 || cursor.getInt(3) > 127 || cursor.getInt(3) < 0 || cursor.getLong(11) != 0) continue;
+                if (phoneId < 0 || !AlarmMapping.isSupportedDays(cursor.getInt(3)) || cursor.getLong(11) != 0) continue;
                 int watchId = alarmIdentity.getOrCreate(phoneId, alarmVersion(cursor));
                 if (watchId < 0) throw new IllegalStateException("Alarm identity unavailable");
                 Object alarm = constructor.newInstance(cursor);
@@ -217,7 +217,7 @@ final class ClockBridge {
         if (wake == null) return result;
         Object days = Reflect.get(wake, "daysOfWeek");
         int repeat = (Integer) Reflect.invoke(days, "get", new Class<?>[0]);
-        if (repeat < 0 || repeat > 127) return result;
+        if (!AlarmMapping.isSupportedDays(repeat)) return result;
         long next = (Long) Reflect.method(Reflect.type(loader, CLOCK_ROOT + "util.AlarmHelper"),
             "calculateAlarmTime", Context.class, wake.getClass()).invoke(null, context, wake);
         result.put(alarmRow(WearBridge.WAKE_ID, (Integer) Reflect.get(wake, "hour"),
@@ -264,7 +264,7 @@ final class ClockBridge {
                 }
                 Object daysOfWeek = Reflect.get(alarm, "daysOfWeek");
                 int days = (Integer) Reflect.invoke(daysOfWeek, "get", new Class<?>[0]);
-                if (days < 0 || days > 127 || (!wake && (Long) Reflect.get(alarm, "skipTime") != 0L)) return;
+                if (!AlarmMapping.isSupportedDays(days) || (!wake && (Long) Reflect.get(alarm, "skipTime") != 0L)) return;
                 endAlarm();
                 ringingId = id;
                 ringingWatchId = watchId;
