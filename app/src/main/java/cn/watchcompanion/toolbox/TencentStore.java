@@ -43,8 +43,11 @@ final class TencentStore {
         if ((!sha.isEmpty() && !sha.matches("(?i)[0-9a-f]{64}")) || (!md5.isEmpty() && !md5.matches("(?i)[0-9a-f]{32}")))
             throw new IOException("应用宝文件摘要格式异常");
         String hash = sha.isEmpty() ? md5 : sha;
+        String iconUrl = text(app, "icon_url");
+        if (iconUrl.isEmpty()) iconUrl = text(app, "icon");
+        if (iconUrl.isEmpty()) iconUrl = text(apk, "icon_url");
         return new Catalog.Release(version, Catalog.https(url).toString(), hash.toUpperCase(Locale.ROOT),
-                apk.optLong("size_byte", -1), code);
+                apk.optLong("size_byte", -1), code).withIconUrl(iconUrl);
     }
 
     private static String text(JSONObject item, String field) { return item.isNull(field) ? "" : item.optString(field).trim(); }

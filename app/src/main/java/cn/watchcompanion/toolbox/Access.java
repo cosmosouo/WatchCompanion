@@ -80,4 +80,31 @@ final class Access {
         }
         return output.length()==0?"未检测到需要停止的配对组件。":output.toString().trim();
     }
+    static String toggleListener(Apps apps, IBinder service, String id, ComponentName component, boolean enable) throws Exception {
+        if (component == null || !PermissionRules.canMirror(id) || !id.equals(component.getPackageName())) {
+            return "该应用不支持通过助手修改通知使用权";
+        }
+        PackageInfo installed = apps.installed(id);
+        if (installed == null || !apps.trusted(installed)) {
+            return "请先核对应用签名后再切换通知使用权";
+        }
+        int action = enable ? PermissionService.LISTENER : PermissionService.DISALLOW_LISTENER;
+        String response = call(service, action, id, component.flattenToString());
+        if (waitForListenerState(apps, component, enable)) return "";
+        if (response == null || response.isEmpty()) {
+            return enable ? "系统未立即开启通知使用权，请前往系统设置确认" : "系统未立即关闭通知使用权，请前往系统设置确认";
+        }
+        String firstLine = response.split("\n", 2)[0];
+        return firstLine.substring(0, Math.min(120, firstLine.length()));
+    }
+    static boolean waitForListenerState(Apps apps, ComponentName component, boolean expected) {
+        for (int attempt = 0; attempt < 12; attempt++) {
+            if (apps.listenerEnabled(component) == expected) return true;
+            try { Thread.sleep(50); } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        return apps.listenerEnabled(component) == expected;
+    }
 }

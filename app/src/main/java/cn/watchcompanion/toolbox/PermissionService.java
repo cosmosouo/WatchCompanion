@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit;
 /** A Shizuku UserService. Its two operations address selected watch companion apps in the caller's user profile. */
 public final class PermissionService extends Binder {
     static final String INTERFACE="cn.watchcompanion.toolbox.WatchPermissions";
-    static final int GRANT=IBinder.FIRST_CALL_TRANSACTION, LISTENER=GRANT+1, KEEP_ALIVE=LISTENER+1, FORCE_STOP=KEEP_ALIVE+1, DESTROY=16777115;
+    static final int GRANT=IBinder.FIRST_CALL_TRANSACTION, LISTENER=GRANT+1, KEEP_ALIVE=LISTENER+1, FORCE_STOP=KEEP_ALIVE+1, DISALLOW_LISTENER=FORCE_STOP+1, DESTROY=16777115;
     private final Context context;
     public PermissionService(Context context) { this.context=context; }
 
@@ -19,24 +19,24 @@ public final class PermissionService extends Binder {
         if(action==INTERFACE_TRANSACTION) { reply.writeString(INTERFACE); return true; }
         int caller=Binder.getCallingUid();
         if(action==DESTROY && (caller==0 || caller==2000 || caller==android.os.Process.myUid())) { System.exit(0); return true; }
-        if(action!=GRANT && action!=LISTENER && action!=KEEP_ALIVE && action!=FORCE_STOP) return super.onTransact(action,data,reply,flags);
+        if(action!=GRANT && action!=LISTENER && action!=DISALLOW_LISTENER && action!=KEEP_ALIVE && action!=FORCE_STOP) return super.onTransact(action,data,reply,flags);
         data.enforceInterface(INTERFACE);
         long identity=Binder.clearCallingIdentity();
         try {
             String[] owners=context.getPackageManager().getPackagesForUid(caller);
-            if(owners==null || !Arrays.asList(owners).contains("cn.watchcompanion.toolbox")) throw new SecurityException("调用方不匹配");
+            if(owners==null || !Arrays.asList(owners).contains(BuildConfig.APPLICATION_ID)) throw new SecurityException("调用方不匹配");
             String id=data.readString(), value=data.readString();
             // Android allocates 100,000 UIDs per user. Shell/root may run in a different profile.
             String user=Integer.toString(caller/100000);
             String result;
             if(action==GRANT && PermissionRules.canGrant(id,value)) {
                 result=run("/system/bin/pm","grant","--user",user,id,value);
-            } else if(action==LISTENER && PermissionRules.canMirror(id) && value!=null) {
+            } else if((action==LISTENER || action==DISALLOW_LISTENER) && PermissionRules.canMirror(id) && value!=null) {
                 ComponentName component=ComponentName.unflattenFromString(value);
                 if(component==null || !id.equals(component.getPackageName())) throw new SecurityException("通知组件与选择的应用不匹配");
                 ServiceInfo service=context.getPackageManager().getServiceInfo(component,0);
                 if(!"android.permission.BIND_NOTIFICATION_LISTENER_SERVICE".equals(service.permission)) throw new SecurityException("组件未声明通知读取服务");
-                result=run("/system/bin/cmd","notification","allow_listener",component.flattenToString(),user);
+                result=run(notificationListenerArgs(component,user,action==LISTENER));
             } else if(action==KEEP_ALIVE && KeepAliveEngine.isAllowedPackage(id)) {
                 result=applyKeepAlive(user,id);
             } else if(action==FORCE_STOP && KeepAliveEngine.isAllowedPackage(id)) {
@@ -47,6 +47,13 @@ public final class PermissionService extends Binder {
         } catch(Exception e) { reply.writeNoException(); reply.writeString(e.getClass().getSimpleName()+" · "+String.valueOf(e.getMessage())); }
         finally { Binder.restoreCallingIdentity(identity); }
         return true;
+    }
+    static String[] notificationListenerArgs(ComponentName component, String user, boolean enable) {
+        return new String[]{
+                "/system/bin/cmd", "notification",
+                enable ? "allow_listener" : "disallow_listener",
+                component.flattenToString(), user
+        };
     }
     private static String applyKeepAlive(String user, String id) throws Exception {
         List<String> errors=new ArrayList<>();

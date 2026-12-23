@@ -17,6 +17,7 @@ import cn.watchcompanion.toolbox.ui.ThemeConfig;
 import cn.watchcompanion.toolbox.ui.UiChrome;
 import cn.watchcompanion.toolbox.ui.UiControls;
 import cn.watchcompanion.toolbox.ui.UiOverlays;
+import java.util.List;
 
 /** Design System facade shared by MainActivity and ApkMirror. */
 final class CompanionUi {
@@ -110,6 +111,10 @@ final class CompanionUi {
 
     UiChrome.FloatingTabDock tabDock(boolean access, int previous, Runnable updates, Runnable permissions) {
         return new UiChrome.FloatingTabDock(controls, tr("应用更新"), tr("权限设置"), access, previous, updates, permissions);
+    }
+
+    UiChrome.FloatingTabDock tabDock(List<UiChrome.FloatingTabDock.TabItem> tabs, int active, int previous) {
+        return new UiChrome.FloatingTabDock(controls, tabs, active, previous);
     }
 
     UiChrome.WatchDialView watchDial(boolean[] installed) {

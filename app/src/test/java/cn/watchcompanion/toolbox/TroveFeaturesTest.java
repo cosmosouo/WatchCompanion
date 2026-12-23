@@ -277,15 +277,22 @@ public class TroveFeaturesTest {
         List<InstallerEngine.Candidate> candidates = InstallerEngine.discoverThirdPartyInstallers(RuntimeEnvironment.getApplication());
         assertTrue(candidates.stream().anyMatch(c -> "com.example.installerx".equals(c.packageName)));
 
-        for (InstallerEngine.Mode mode : InstallerEngine.Mode.values()) {
+        for (InstallerEngine.Mode mode : InstallerEngine.availableModes()) {
             InstallerEngine.saveMode(RuntimeEnvironment.getApplication(), mode);
             assertEquals(mode, InstallerEngine.savedMode(RuntimeEnvironment.getApplication()));
+        }
+        if (BuildConfig.IS_ROOT_EDITION) {
+            assertTrue(InstallerEngine.availableModes().contains(InstallerEngine.Mode.ROOT));
+        } else {
+            assertFalse(InstallerEngine.availableModes().contains(InstallerEngine.Mode.ROOT));
+            InstallerEngine.saveMode(RuntimeEnvironment.getApplication(), InstallerEngine.Mode.ROOT);
+            assertEquals(InstallerEngine.Mode.STANDARD, InstallerEngine.savedMode(RuntimeEnvironment.getApplication()));
         }
         InstallerEngine.saveThirdPartyPackage(RuntimeEnvironment.getApplication(), "com.example.installerx");
         assertEquals("com.example.installerx", InstallerEngine.savedThirdPartyPackage(RuntimeEnvironment.getApplication()));
 
         Uri split = ApkProvider.splitUri("00000000-0000-0000-0000-000000000000.set", "base.apk");
-        assertEquals("content://cn.watchcompanion.toolbox.files/00000000-0000-0000-0000-000000000000.set/base.apk", split.toString());
+        assertEquals("content://" + BuildConfig.APPLICATION_ID + ".files/00000000-0000-0000-0000-000000000000.set/base.apk", split.toString());
         assertFalse(ApkProvider.validSplitPart("../evil.apk"));
     }
 
@@ -398,7 +405,7 @@ public class TroveFeaturesTest {
         click(dialog(), "English");
         assertEquals(I18n.Language.EN, I18n.saved(activity));
         assertNotNull(find(root(), "Updates"));
-        assertNotNull(find(root(), "Watch Companion"));
+        assertNotNull(find(root(), BuildConfig.IS_ROOT_EDITION ? "Watch Companion Root" : "Watch Companion"));
 
         // Verify zh-TW and zh-HK dictionary differentiation
         assertEquals("行動數據下載提醒", I18n.t(I18n.Language.ZH_TW, "流量下载提醒"));

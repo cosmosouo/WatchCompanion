@@ -1,0 +1,7 @@
+<resources>
+    <string name="wake_up_default">起床闹钟</string>
+    <string name="watch_dnd_rule">Galaxy Watch 勿扰模式</string>
+    <string name="xiaomi_badge_connected">Galaxy Watch · Galaxy Wearable 已连接</string>
+    <string name="xiaomi_badge_disconnected">Galaxy Watch · Galaxy Wearable 未连接</string>
+    <string name="xiaomi_badge_unavailable">Galaxy Watch · 连接状态未知</string>
+</resources>

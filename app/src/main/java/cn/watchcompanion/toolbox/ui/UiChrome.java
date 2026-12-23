@@ -13,7 +13,10 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 import cn.watchcompanion.toolbox.R;
+import java.util.Arrays;
+import java.util.List;
 
 /** System bar insets, top brand bar, bottom floating tab dock, and horological watch dial view. */
 public final class UiChrome {
@@ -105,10 +108,23 @@ public final class UiChrome {
         return header;
     }
 
-    /** Floating two-tab segmented dock with animated indicator pill. */
+    /** Floating multi-tab segmented dock with animated indicator pill (2-tab horizontal or 3-4 tab compact vertical). */
     public static final class FloatingTabDock extends LinearLayout {
+        public static final class TabItem {
+            public final String label;
+            public final int iconRes;
+            public final Runnable onClick;
+
+            public TabItem(String label, int iconRes, Runnable onClick) {
+                this.label = label;
+                this.iconRes = iconRes;
+                this.onClick = onClick;
+            }
+        }
+
         private final DesignTokens t;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int count;
         private float position;
 
         public FloatingTabDock(UiControls c, boolean access, int previous, Runnable updates, Runnable permissions) {
@@ -117,16 +133,27 @@ public final class UiChrome {
 
         public FloatingTabDock(UiControls c, String updatesLabel, String permissionsLabel,
                                boolean access, int previous, Runnable updates, Runnable permissions) {
+            this(c, Arrays.asList(
+                    new TabItem(updatesLabel, R.drawable.ic_update, updates),
+                    new TabItem(permissionsLabel, R.drawable.ic_sliders, permissions)
+            ), access ? 1 : 0, previous);
+        }
+
+        public FloatingTabDock(UiControls c, List<TabItem> tabs, int activeIndex, int previous) {
             super(c.t.context);
             this.t = c.t;
+            this.count = Math.max(1, tabs.size());
             setBackground(t.shape(t.bgSurface, DesignTokens.RADIUS_DOCK, t.borderHairline));
             c.pad(this, DesignTokens.SPACE_1, DesignTokens.SPACE_1);
-            addTab(c, updatesLabel, R.drawable.ic_update, !access, updates);
-            addTab(c, permissionsLabel, R.drawable.ic_sliders, access, permissions);
-            float end = access ? 1f : 0f;
+            boolean compact = tabs.size() > 2;
+            for (int i = 0; i < tabs.size(); i++) {
+                TabItem item = tabs.get(i);
+                addTab(c, item.label, item.iconRes, i == activeIndex, compact, item.onClick);
+            }
+            float end = Math.max(0, Math.min(activeIndex, count - 1));
             position = end;
             if (previous >= 0 && previous != (int) end && ValueAnimator.areAnimatorsEnabled()) {
-                position = previous;
+                position = Math.max(0, Math.min(previous, count - 1));
                 ValueAnimator animator = ValueAnimator.ofFloat(position, end);
                 animator.setDuration(190);
                 animator.setInterpolator(new DecelerateInterpolator());
@@ -138,15 +165,23 @@ public final class UiChrome {
             }
         }
 
-        private void addTab(UiControls c, String title, int iconRes, boolean active, Runnable action) {
-            LinearLayout tab = c.row();
+        private void addTab(UiControls c, String title, int iconRes, boolean active, boolean compact, Runnable action) {
+            LinearLayout tab = compact ? c.column() : c.row();
             tab.setGravity(Gravity.CENTER);
-            c.pad(tab, DesignTokens.SPACE_1, DesignTokens.SPACE_2);
+            if (compact) {
+                c.pad(tab, 2, DesignTokens.SPACE_1);
+            } else {
+                c.pad(tab, DesignTokens.SPACE_1, DesignTokens.SPACE_2);
+            }
             tab.setMinimumHeight(t.dp(DesignTokens.TOUCH_MIN));
             int color = active ? t.accent : t.textSecondary;
             tab.addView(c.icon(iconRes, 18, color), t.dp(18), t.dp(18));
-            c.gap(tab, DesignTokens.SPACE_2);
-            tab.addView(c.text(title, 14, color, active ? 650 : 500));
+            c.gap(tab, compact ? 2 : DesignTokens.SPACE_2);
+            TextView label = c.text(title, compact ? 11 : 14, color, active ? 650 : 500);
+            label.setSingleLine(true);
+            label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            label.setGravity(Gravity.CENTER);
+            tab.addView(label);
             tab.setContentDescription(title);
             tab.setSelected(active);
             c.makeTappable(tab, Color.TRANSPARENT, DesignTokens.RADIUS_TAB_PILL, 0, false, false, action);
@@ -156,11 +191,12 @@ public final class UiChrome {
         @Override
         protected void dispatchDraw(Canvas canvas) {
             float inset = t.dp(DesignTokens.SPACE_1);
-            float halfWidth = (getWidth() - inset * 2f) / 2f;
-            float start = inset + (getLayoutDirection() == LAYOUT_DIRECTION_RTL ? 1f - position : position) * halfWidth;
+            float slotWidth = (getWidth() - inset * 2f) / count;
+            float visualPos = getLayoutDirection() == LAYOUT_DIRECTION_RTL ? (count - 1) - position : position;
+            float start = inset + visualPos * slotWidth;
             paint.setColor(t.accentSoft);
             float radius = t.dp(DesignTokens.RADIUS_TAB_PILL);
-            canvas.drawRoundRect(start, inset, start + halfWidth, getHeight() - inset, radius, radius, paint);
+            canvas.drawRoundRect(start, inset, start + slotWidth, getHeight() - inset, radius, radius, paint);
             super.dispatchDraw(canvas);
         }
     }

@@ -9,7 +9,7 @@ import java.io.*;
 import java.util.Arrays;
 
 public final class ApkProvider extends ContentProvider {
-    static final String AUTH="cn.watchcompanion.toolbox.files";
+    static final String AUTH=BuildConfig.APPLICATION_ID+".files";
     static final String TYPE="application/vnd.android.package-archive";
     static File directory(Context context) { return new File(context.getFilesDir(),"staged"); }
     static boolean valid(String name) { return name!=null && name.matches("[0-9a-f-]{36}\\.apk"); }

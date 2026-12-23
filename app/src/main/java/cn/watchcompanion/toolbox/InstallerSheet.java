@@ -23,9 +23,9 @@ final class InstallerSheet {
 
         LinearLayout modeCard = u.controls.card(u.subtle, 0, DesignTokens.SPACE_3, DesignTokens.SPACE_2);
         sheet.body.addView(modeCard, CompanionUi.MATCH, CompanionUi.WRAP);
-        InstallerEngine.Mode[] modes = InstallerEngine.Mode.values();
-        for (int i = 0; i < modes.length; i++) {
-            final InstallerEngine.Mode mode = modes[i];
+        List<InstallerEngine.Mode> modes = InstallerEngine.availableModes();
+        for (int i = 0; i < modes.size(); i++) {
+            final InstallerEngine.Mode mode = modes.get(i);
             if (i > 0) {
                 u.gap(modeCard, DesignTokens.SPACE_2);
                 u.rule(modeCard);
@@ -76,7 +76,10 @@ final class InstallerSheet {
         }
 
         u.gap(sheet.body, DesignTokens.SPACE_3);
-        sheet.body.addView(u.type("静默安装（Shizuku / Dhizuku / Root）均在完成原有包名与发布者签名校验后执行，并支持历史版本回退时的降级安装标志。", 12, u.muted, 400));
+        String footer = EditionCapabilities.isRootInstallerSupported()
+                ? "静默安装（Shizuku / Dhizuku / Root）均在完成原有包名与发布者签名校验后执行，并支持历史版本回退时的降级安装标志。"
+                : "静默安装（Shizuku / Dhizuku）均在完成原有包名与发布者签名校验后执行，并支持历史版本回退时的降级安装标志。";
+        sheet.body.addView(u.type(footer, 12, u.muted, 400));
         host.showSheet(sheet, () -> show(host));
     }
 }

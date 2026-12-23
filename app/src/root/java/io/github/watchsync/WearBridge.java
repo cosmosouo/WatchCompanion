@@ -1,0 +1,903 @@
+package io.github.watchsync;
+
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.provider.Settings;
+import android.util.Log;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+final class WearBridge {
+    static final int WAKE_ID = 1_600_000_001;
+    static final String GMS = "com.google.android.gms.wearable.";
+    static final String DND_PATH = "/w_module_sec_watch_setting/phone/dnd/dnd_turn_on_now";
+    private static final String ALARM_ITEM = "/c_alarm/item/";
+    private static final String CLOCK_INFO = "/c_alarm/clockpackage_info";
+    static final String ALARM_CAPABILITY = "/w_alarm/capability";
+    private static final String TIMER_CAPABILITY = "/w_timer/capability";
+    // The stock watch requires this compatibility level for basic remote alarm operations.
+    private static final int ALARM_PROTOCOL_VERSION = 1_211_504_000;
+    private static final Class<?>[] NONE = {};
+    private final Context context;
+    private final ClassLoader loader;
+    private final WearWire wire;
+    private final SharedPreferences options;
+    private final SharedPreferences ledger;
+    private final java.util.concurrent.ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
+    private final java.util.concurrent.ScheduledExecutorService cameraWorker = Executors.newSingleThreadScheduledExecutor();
+    final StockWatchCamera stockCamera;
+    final WeatherBridge weather;
+    private final Map<Integer, String> sentPayloads = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<Integer, String> sentRows = new HashMap<>();
+    private final Set<Integer> published;
+    private final SharedPreferences.OnSharedPreferenceChangeListener optionListener;
+    private volatile boolean advertised;
+    private static final String ALARM_STOP = "/c_alarm/stopped";
+    private static final String TIMER_STOP = "/c_timer/stopped";
+    private final ClockStops clockStops;
+    private DndState lastDnd;
+    private String lastCities;
+    private String lastSleepSchedule;
+    private volatile boolean bridgeObserversRegistered;
+    private volatile boolean cameraObserverRegistered;
+    private long lastCameraLaunch;
+
+    private record DndState(int filter, int duration, long end) { }
+
+    WearBridge(Context context, ClassLoader loader, SharedPreferences options) {
+        this.wire = WearWire.of(loader);
+        this.context = context;
+        this.loader = loader;
+        this.options = options;
+        weather = new WeatherBridge(context, options, this);
+        stockCamera = new StockWatchCamera(this, context, options, cameraWorker);
+        optionListener = (p, key) -> {
+            if (Config.SyncCategory.CAMERA.key.equals(key) || Config.categoryOf(key) == Config.SyncCategory.CAMERA) {
+                stockCamera.refreshAdvertisement();
+            }
+            else if (Config.WEATHER.equals(key) || Config.SyncCategory.SYSTEM_APPS.key.equals(key)) {
+                weather.refresh();
+                BudsControllerBridge.refreshIfInstalled();
+            }
+            else if (Config.XIAOMI_BUDS.equals(key)) BudsControllerBridge.refreshIfInstalled();
+            else refresh();
+        };
+        ledger = context.getSharedPreferences("io.github.watchsync.ledger", Context.MODE_PRIVATE);
+        int boot = Settings.Global.getInt(context.getContentResolver(), Settings.Global.BOOT_COUNT, -1);
+        String clockJournal = boot >= 0 && ledger.getInt("clock_boot", -1) == boot
+            ? ledger.getString("clock_alerts", "") : "";
+        clockStops = new ClockStops(clockJournal, value -> saveClockJournal(boot, value));
+        published = new HashSet<>();
+        for (String id : ledger.getStringSet("published", Set.of())) {
+            try {
+                int value = Integer.parseInt(id);
+                if (AlarmMapping.owns(value) || AlarmIdentity.owns(value) || value == WAKE_ID) published.add(value);
+            } catch (NumberFormatException ignored) { }
+        }
+        advertised = ledger.getBoolean("advertised", false);
+    }
+
+    @android.annotation.SuppressLint("ApplySharedPref")
+    private boolean saveClockJournal(int boot, String value) {
+        return ledger.edit().putInt("clock_boot", boot).putString("clock_alerts", value).commit();
+    }
+
+    void start() {
+        ensureObserversRegistered();
+        options.registerOnSharedPreferenceChangeListener(optionListener);
+        worker.execute(() -> {
+            wire.bind(context);
+            Log.i("WatchSync", "wear wire: " + wire.describe() + " ready=" + wire.ready());
+            WatchModule.safely("initial watch reconcile", this::reconcileSafely);
+        });
+        // New Watch connections may come while neither phone application UI is open.
+        worker.scheduleWithFixedDelay(() -> WatchModule.safely("watch reconcile", this::reconcileSafely),
+            40, 40, TimeUnit.SECONDS);
+    }
+
+    private void ensureObserversRegistered() {
+        if (!bridgeObserversRegistered) {
+            try {
+                context.getContentResolver().registerContentObserver(SyncProvider.CLOCK_EVENT, false, ClockBridge.observe(this::refresh));
+                context.getContentResolver().registerContentObserver(SyncProvider.PHONE_EVENT, false, ClockBridge.observe(() -> {
+                    stockCamera.refreshAdvertisement();
+                    weather.refresh();
+                    refresh();
+                }));
+                bridgeObserversRegistered = true;
+            } catch (RuntimeException e) {
+                Log.w("WatchSync", "Module observer unavailable", e);
+            }
+        }
+        if (!cameraObserverRegistered) {
+            WatchModule.safely("stock Watch7 camera observer", () -> {
+                stockCamera.attach();
+                cameraObserverRegistered = true;
+            });
+        }
+    }
+
+    void refresh() {
+        worker.execute(() -> WatchModule.safely("watch refresh", this::reconcileSafely));
+    }
+
+    void runBackground(WatchModule.Checked action) {
+        worker.execute(() -> WatchModule.safely("watch background task", action));
+    }
+
+    void onConnectionChanged() {
+        worker.schedule(() -> {
+            ensureObserversRegistered();
+            wire.bind(context);
+            WatchModule.safely("watch reconnect reconcile", this::reconcileSafely);
+            MessagesBridge.triggerRefresh();
+        }, 2, TimeUnit.SECONDS);
+        stockCamera.refreshAfterConnection();
+        weather.connectionChanged();
+    }
+
+    private boolean on(String key) { return Config.enabled(options, key, false); }
+
+    boolean sleepSyncOn() { return Config.sleepSyncEnabled(options); }
+
+    static boolean shouldForwardClockAlert(boolean pendingStop, boolean watchCapable) {
+        return !pendingStop && watchCapable;
+    }
+
+    static boolean shouldBlockBedtimeSyncDisable(boolean sleepSyncOn, boolean requestedEnabled) {
+        return sleepSyncOn && !requestedEnabled;
+    }
+
+    private void reconcileSafely() {
+        ensureObserversRegistered();
+        reportConnection();
+        if (!clockStops.isEmpty()) WatchModule.safely("retry native Clock alerts", this::flushClockStops);
+        WatchModule.safely("native DND sync", this::sendDnd);
+        Bundle state;
+        try {
+            state = SyncProvider.call(context, "get_clock", null, null);
+        } catch (Exception e) {
+            Log.w("WatchSync", "Unable to read the latest Clock data", e);
+            status("watch", "transport_failed");
+            return;
+        }
+        if (state == null) return;
+        WatchModule.safely("native sleep schedule", () -> pushSleepSchedule(state));
+        if (Config.info(context, Config.SAMSUNG_CLOCK) != null) return;
+        boolean alarmSync = on(Config.ALARMS);
+        boolean wakeSync = on(Config.BEDTIME);
+        try {
+            reconcileAlarmRecords(state, alarmSync, wakeSync);
+        } catch (Exception e) {
+            Log.w("WatchSync", "Native alarm transport unavailable", e);
+            status("watch", "transport_failed");
+        }
+        WatchModule.safely("native alarm alerts", () -> forwardRing(state, alarmSync, wakeSync));
+        WatchModule.safely("native timer alerts", () -> forwardTimer(state));
+        WatchModule.safely("native world clock", () -> pushWorldClock(state));
+    }
+
+    private void reportConnection() {
+        try {
+            Set<String> connected = nodes();
+            if (connected.isEmpty()) {
+                status("connection", "disconnected");
+                WatchModule.safely("clear disconnected watch battery",
+                    () -> WatchBatteryBridge.pollStoredBattery(context, false));
+                return;
+            }
+            stockCamera.ensureAdvertised();
+            WatchModule.safely("poll stored watch battery",
+                () -> WatchBatteryBridge.pollStoredBattery(context, true));
+            Set<String> clockPeers = capabilityNodes(ALARM_CAPABILITY);
+            if (java.util.Collections.disjoint(connected, clockPeers)) {
+                clockPeers = capabilityNodes(TIMER_CAPABILITY);
+            }
+            status("connection", WatchLink.transportState(connected, clockPeers));
+        } catch (Exception e) {
+            status("connection", "unavailable");
+        }
+    }
+
+    private void reconcileAlarmRecords(Bundle state, boolean alarms, boolean wake) throws Exception {
+        boolean freshAlarm = usable(state, "a") && state.getBoolean("alarm_identity");
+        boolean freshWake = usable(state, "b");
+        var wanted = new HashMap<Integer, JSONObject>();
+        if (alarms && freshAlarm) collect(wanted, state.getString("a"), false);
+        if (wake && freshWake) collect(wanted, state.getString("b"), true);
+        boolean canAdvertise = (alarms && freshAlarm) || (wake && freshWake);
+        if (canAdvertise && !advertised) {
+            advertise(true);
+        }
+        if (canAdvertise || advertised) {
+            for (int id : Set.copyOf(published)) {
+                boolean isWake = id == WAKE_ID;
+                boolean stale = isWake ? (!wake || freshWake) : (!alarms || freshAlarm);
+                if (stale && !wanted.containsKey(id)) {
+                    deleteOwnedItem(ALARM_ITEM + id);
+                    sentPayloads.remove(id);
+                    sentRows.remove(id);
+                    published.remove(id);
+                    saveLedger();
+                }
+            }
+            for (var entry : wanted.entrySet()) {
+                int id = entry.getKey();
+                String row = entry.getValue().toString();
+                if (!row.equals(sentRows.get(id))) {
+                    String payload = alarmJson(entry.getValue(), false).toString();
+                    var item = dataItem(ALARM_ITEM + id);
+                    putString(item, "alarmItem", payload);
+                    // Journal before sending. If put succeeds and the process dies, cleanup can retry.
+                    if (published.add(id)) saveLedger();
+                    put(item);
+                    sentPayloads.put(id, payload);
+                    sentRows.put(id, row);
+                }
+            }
+        }
+        if (!alarms && !wake && advertised) advertise(false);
+        if (canAdvertise) {
+            status("watch", "alarm_queued:" + wanted.size());
+        }
+    }
+
+    private static boolean usable(Bundle state, String key) {
+        return state.getString(key) != null && state.getLong(key + "_time") > 0;
+    }
+
+    private static void collect(Map<Integer, JSONObject> out, String text, boolean wake) throws Exception {
+        JSONArray rows = new JSONArray(text);
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject row = rows.getJSONObject(i);
+            int id = row.getInt("id");
+            if (wake ? id == WAKE_ID : AlarmIdentity.owns(id)) out.put(id, row);
+        }
+    }
+
+    static JSONObject alarmJson(JSONObject row, boolean ringing) throws Exception {
+        int time = row.getInt("hour") * 100 + row.getInt("minute");
+        long alert = row.getLong("alert");
+        int snoozeMinutes = row.optInt("snooze_minutes", 10);
+        if (snoozeMinutes < 1 || snoozeMinutes > 60) snoozeMinutes = 10;
+        return new JSONObject().put("id", row.getInt("id")).put("alarmName", row.getString("label"))
+            .put("alarmTime", time).put("bedAlarmTime", -1).put("active", row.getBoolean("enabled") ? 1 : 0)
+            .put("snz", 1).put("alertTime", alert).put("snzDuration", 1000 + snoozeMinutes)
+            .put("snzRepeat", 3).put("snzCount", ringing ? 1 : 0).put("alarmSoundType", 2)
+            .put("dailyBr", 0).put("rep", AlarmMapping.samsungRepeat(row.getInt("days")))
+            .put("order", 0).put("currentTime", System.currentTimeMillis()).put("group_id", 0);
+    }
+
+    static boolean ownsRingingAlarm(int id, boolean alarms, boolean wake) {
+        return (wake && id == WAKE_ID) || (alarms && AlarmIdentity.owns(id));
+    }
+
+    boolean shouldAdvertise() {
+        return advertised && (on(Config.ALARMS) || on(Config.BEDTIME));
+    }
+
+    void overrideAdvertisedItem(Object item) throws Exception {
+        populateClockInfo(item, true);
+    }
+
+    private void populateClockInfo(Object item, boolean installed) throws Exception {
+        int version = installed ? ALARM_PROTOCOL_VERSION : 0;
+        putBoolean(item, "install", installed);
+        putInt(item, "v", version);
+        putLong(item, "long_v", version);
+        putLong(item, "last_sync_t", System.currentTimeMillis());
+        putLong(item, "water_p_cap", 2L);
+    }
+
+    private void advertise(boolean installed) throws Exception {
+        var item = dataItem(CLOCK_INFO);
+        populateClockInfo(item, installed);
+        put(item);
+        advertised = installed;
+        saveLedger();
+    }
+
+    @android.annotation.SuppressLint("ApplySharedPref")
+    private void saveLedger() {
+        Set<String> ids = new HashSet<>();
+        for (int id : published) ids.add(Integer.toString(id));
+        ledger.edit().putStringSet("published", ids).putBoolean("advertised", advertised).commit();
+    }
+
+    private void forwardRing(Bundle state, boolean alarms, boolean wake) throws Exception {
+        long stamp = state.getLong("ring_time");
+        if ((!alarms && !wake) || !on(Config.RING)) {
+            stopAlarmAlert();
+            return;
+        }
+        if (stamp <= 0) return;
+        JSONObject event = new JSONObject(state.getString("ring"));
+        int id = event.getInt("id");
+        long session = event.optLong("session");
+        if (session <= 0) return;
+        ClockStops.Delivery current = clockStops.delivery(ALARM_STOP);
+        if (!"start".equals(event.getString("kind"))) {
+            if (current != null && (session > current.session()
+                    || (session == current.session() && current.alarmId() == id))) stopAlarmAlert();
+            return;
+        }
+        if (current != null && session < current.session()) return;
+        if (current != null && session > current.session()) stopAlarmAlert();
+        long issued = event.optLong("issued", stamp);
+        if (!recent(issued, NotificationPolicy.CLOCK_ALERT_MAX_AGE_MS)) return;
+        if (!ownsRingingAlarm(id, alarms, wake)) return;
+        JSONObject row = event.optJSONObject("row");
+        JSONObject alarmPayload;
+        if (row != null) {
+            alarmPayload = alarmJson(row, true);
+        } else {
+            String saved = sentPayloads.get(id);
+            if (saved == null) return;
+            alarmPayload = new JSONObject(saved).put("snzCount", 1);
+        }
+        NotificationPolicy.ClockAlert alert = id == WAKE_ID
+            ? NotificationPolicy.ClockAlert.WAKE : NotificationPolicy.ClockAlert.RING;
+        flushClockStops();
+        Set<String> connected = nodes();
+        Set<String> capable = capabilityNodes(ALARM_CAPABILITY);
+        for (String node : connected) {
+            if (!capable.contains(node) || clockStops.blocks(node, ALARM_STOP, session, id)) continue;
+            boolean wearing = watchWearingState("alarm.model.AlarmNotificationSettings", node);
+            String payload = new JSONObject().put("alarmItem", alarmPayload)
+                .put("wearingState", wearing).toString();
+            if (clockStops.recordRecipient(ALARM_STOP, session, issued, id, node)) {
+                WatchModule.safely("send native alarm alert", () -> {
+                    sendTo(node, "/c_alarm/started", payload);
+                    if (wearing && connected.size() == 1) {
+                        markClockAlertSubmitted(alert, event, session);
+                    }
+                });
+            }
+        }
+    }
+
+    private void stopAlarmAlert() throws Exception {
+        ClockStops.Delivery current = clockStops.delivery(ALARM_STOP);
+        if (current == null) return;
+        String payload = new JSONObject().put("msgId", "alarm-alert-ind").put("id", current.alarmId()).toString();
+        if (clockStops.stop(ALARM_STOP, payload, SystemClock.elapsedRealtime())) flushClockStops();
+    }
+
+    private void forwardTimer(Bundle state) throws Exception {
+        long stamp = state.getLong("timer_time");
+        if (!on(Config.TIMERS)) {
+            stopTimerAlert();
+            return;
+        }
+        if (stamp <= 0) return;
+        JSONObject event = new JSONObject(state.getString("timer"));
+        long session = event.optLong("session");
+        if (session <= 0) return;
+        ClockStops.Delivery current = clockStops.delivery(TIMER_STOP);
+        if (!"start".equals(event.getString("kind"))) {
+            if (current != null && session >= current.session()) stopTimerAlert();
+            return;
+        }
+        if (current != null && session < current.session()) return;
+        if (current != null && session > current.session()) stopTimerAlert();
+        long issued = event.optLong("issued", stamp);
+        if (!recent(issued, NotificationPolicy.CLOCK_ALERT_MAX_AGE_MS)) return;
+        flushClockStops();
+        Set<String> connected = nodes();
+        Set<String> capable = capabilityNodes(TIMER_CAPABILITY);
+        for (String node : connected) {
+            if (!shouldForwardClockAlert(clockStops.pending(node, TIMER_STOP), capable.contains(node))) continue;
+            boolean wearing = watchWearingState("timer.model.TimerNotificationSettings", node);
+            String payload = new JSONObject().put("inputTimerMillis", event.getLong("duration"))
+                .put("onGoingTimerName", event.getString("label")).put("currentTime", issued)
+                .put("completedTimers", 1).put("wearingState", wearing).toString();
+            if (clockStops.recordRecipient(TIMER_STOP, session, issued, -1, node)) {
+                WatchModule.safely("send native timer alert", () -> {
+                    sendTo(node, "/c_timer/started", payload);
+                    if (wearing && connected.size() == 1) {
+                        markClockAlertSubmitted(NotificationPolicy.ClockAlert.TIMER, event, session);
+                    }
+                });
+            }
+        }
+    }
+
+    private void markClockAlertSubmitted(NotificationPolicy.ClockAlert alert, JSONObject event, long session) {
+        if (!event.has("mirror_key")) return;
+        Bundle submission = new Bundle();
+        submission.putLong("session", session);
+        SyncProvider.call(context, "clock_alert_delivered", alert.key, submission);
+    }
+
+    private void stopTimerAlert() throws Exception {
+        if (clockStops.delivery(TIMER_STOP) != null
+                && clockStops.stop(TIMER_STOP, "Timer Stopped case", SystemClock.elapsedRealtime())) flushClockStops();
+    }
+
+    private void flushClockStops() throws Exception {
+        if (!clockStops.isEmpty()) clockStops.flush(nodes(), SystemClock.elapsedRealtime(), this::sendTo);
+    }
+
+    Object notificationSettings(String suffix) throws Exception {
+        Class<?> policyType = type("com.samsung.android.companionapps." + suffix);
+        Object holder;
+        try {
+            holder = Reflect.field(policyType, "INSTANCE").get(null);
+        } catch (NoSuchFieldException unavailable) {
+            holder = Reflect.field(policyType, "Companion").get(null);
+        }
+        try {
+            return Reflect.invoke(holder, "getInstance", NONE);
+        } catch (NoSuchMethodException unavailable) {
+            if (policyType.isInstance(holder)) return holder;
+            throw unavailable;
+        }
+    }
+
+    String cameraWatchAddress(String node) throws Exception {
+        String address = queryBtAddressFromSingleton(
+            "com.samsung.android.companionservice.linker.ConnectionCompanionLinker",
+            "INSTANCE", "getBTAddressFromNodeId", node);
+        if (validBtAddress(address)) return address;
+        address = queryBtAddressFromSingleton(
+            "com.samsung.android.companionservice.service.WRCompanionServiceInterface",
+            "INSTANCE", "getBTAddressFromNodeId", node);
+        if (validBtAddress(address)) return address;
+        address = queryBtAddressFromNotificationSettings("alarm.model.AlarmNotificationSettings", node);
+        if (validBtAddress(address)) return address;
+        address = queryBtAddressFromNotificationSettings("timer.model.TimerNotificationSettings", node);
+        if (validBtAddress(address)) return address;
+        address = queryBtAddressFromConnectionRepository();
+        if (validBtAddress(address)) return address;
+        address = ShmCompat.lastCapabilityBtAddress();
+        return validBtAddress(address) ? address : null;
+    }
+
+    private static boolean validBtAddress(String address) {
+        return address != null && !address.isBlank() && android.bluetooth.BluetoothAdapter.checkBluetoothAddress(address);
+    }
+
+    private String queryBtAddressFromSingleton(String className, String fieldName, String methodName, String node) {
+        try {
+            Class<?> cls = type(className);
+            Object instance = Reflect.field(cls, fieldName).get(null);
+            if (instance == null) return null;
+            Object value = Reflect.invoke(instance, methodName, new Class<?>[]{String.class}, node);
+            return value instanceof String s ? s : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private String queryBtAddressFromNotificationSettings(String suffix, String node) {
+        try {
+            Object settings = notificationSettings(suffix);
+            Object value = Reflect.invoke(settings, "getBTAddress", new Class<?>[]{String.class}, node);
+            return value instanceof String s ? s : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private String queryBtAddressFromConnectionRepository() {
+        try {
+            Class<?> repo = type("com.samsung.android.waterplugin.maininfo.data.repository.ConnectionRepository");
+            Object companion = Reflect.field(repo, "Companion").get(null);
+            if (companion == null) return null;
+            Object value = Reflect.invoke(companion, "getBtAddress", NONE);
+            return value instanceof String s ? s : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+
+    private boolean watchWearingState(String settingsSuffix, String node) {
+        try {
+            Object policy = notificationSettings(settingsSuffix);
+            return notificationFlag(policy, "getWatchWearingState", node);
+        } catch (Exception unavailable) {
+            return true;
+        }
+    }
+
+    private boolean notificationFlag(Object policy, String method, String node) throws Exception {
+        return (Boolean) Reflect.invoke(policy, method, new Class<?>[]{String.class, boolean.class}, node, true);
+    }
+
+    private void pushWorldClock(Bundle state) throws Exception {
+        if (!on(Config.WORLD)) {
+            lastCities = null;
+            return;
+        }
+        String raw = state.getString("w");
+        if (raw == null || raw.equals(lastCities)) return;
+        if ("[]".equals(raw)) {
+            lastCities = raw;
+            return;
+        }
+        var item = dataItem("/c_worldclock");
+        putString(item, "msg_id", "mobile_data_update");
+        putString(item, "add_list", WorldClockBridge.encode(raw, System.currentTimeMillis()));
+        putString(item, "city_list", "");
+        put(item);
+        lastCities = raw;
+    }
+
+    private void pushSleepSchedule(Bundle state) throws Exception {
+        if (!sleepSyncOn()) {
+            lastSleepSchedule = null;
+            return;
+        }
+        String raw = state.getString("sleep");
+        if (raw == null) return;
+        boolean clockSync = on(Config.BEDTIME);
+        String fingerprint = raw + ":" + clockSync;
+        if (fingerprint.equals(lastSleepSchedule)) return;
+        JSONObject source = new JSONObject(raw);
+        boolean enabled = source.getBoolean("enabled");
+        // Only retract a sleep schedule previously sent by this module.
+        if (!enabled && !ledger.getBoolean("sleep_published", false)) return;
+        var item = dataItem("/w_module_sec_watch_setting/bedtime/schedule_info");
+        putString(item, "stringDays", source.optString("days", ""));
+        putInt(item, "intStartTime", source.optInt("start", 0));
+        putInt(item, "intEndTime", source.optInt("end", 0));
+        putBoolean(item, "booleanClockSync", clockSync);
+        putBoolean(item, "booleanIsDeleted", !enabled);
+        putString(item, "from", "phone");
+        putLong(item, "time", System.currentTimeMillis());
+        put(item);
+        ledger.edit().putBoolean("sleep_published", enabled).apply();
+        lastSleepSchedule = fingerprint;
+        status("sleep", "sleep_queued");
+    }
+
+    private void sendDnd() throws Exception {
+        if (!on(Config.DND)) {
+            lastDnd = null;
+            return;
+        }
+        Bundle state = SyncProvider.call(context, "get_dnd", null, null);
+        if (state == null || !state.getBoolean("access")) return;
+        int filter = state.getInt("filter");
+        if (filter < 1) return;
+        long end = state.getLong("end_at_ms");
+        boolean timed = filter != 1 && end > System.currentTimeMillis();
+        DndState next = new DndState(filter, timed ? state.getInt("duration_minutes") : 0, timed ? end : 0L);
+        if (next.equals(lastDnd)) return;
+        var item = dataItem(DND_PATH);
+        putString(item, "from", "phone");
+        putBoolean(item, "booleanIsChecked", filter != 1);
+        putInt(item, "intZenDuration", next.duration());
+        putLong(item, "longZenDurationEndtime", next.end());
+        put(item);
+        lastDnd = next;
+        status("modes", "dnd_queued");
+    }
+
+    boolean handleMessage(Object message, boolean timer) throws Exception {
+        String path = (String) Reflect.invoke(message, "getPath", NONE);
+        boolean alarmAlertAction = !timer && ("/w_alarm/snooze".equals(path) || "/w_alarm/dismiss".equals(path));
+        if (path == null || (timer ? !path.startsWith("/w_timer/") || !on(Config.TIMERS)
+                : !path.startsWith("/w_alarm/")
+                    || !(alarmAlertAction ? (on(Config.RING) && (on(Config.ALARMS) || on(Config.BEDTIME))) : on(Config.ALARMS)))) {
+            return false;
+        }
+        if (Config.info(context, Config.SAMSUNG_CLOCK) != null) return false;
+        String node = (String) Reflect.invoke(message, "getSourceNodeId", NONE);
+        byte[] bytes = (byte[]) Reflect.invoke(message, "getData", NONE);
+        if (bytes == null || bytes.length > 16_384) return false;
+        String data = new String(bytes, StandardCharsets.UTF_8);
+        JSONObject command = new JSONObject();
+        switch (path) {
+            case "/w_alarm/update" -> {
+                JSONObject info = new JSONObject(data);
+                int id = info.getInt("id");
+                if (!AlarmIdentity.owns(id)) return AlarmMapping.owns(id);
+                command.put("op", "update").put("id", id).put("time", info.getInt("alarmTime"))
+                    .put("active", info.getInt("active"));
+            }
+            case "/w_alarm/delete" -> {
+                int id = Integer.parseInt(data);
+                if (!AlarmIdentity.owns(id)) return AlarmMapping.owns(id);
+                command.put("op", "delete").put("id", id);
+            }
+            case "/w_alarm/snooze", "/w_alarm/dismiss" -> {
+                if (!"Stop alarm".equals(data)) return false;
+                command.put("op", path.endsWith("snooze") ? "alarm_snooze" : "alarm_dismiss");
+            }
+            case "/w_timer/dismiss", "/w_timer/restart" -> {
+                long echoedTime;
+                try { echoedTime = new JSONObject(data).optLong("currentTime"); }
+                catch (JSONException invalid) { return true; }
+                if (echoedTime <= 0) return true;
+                command.put("op", path.endsWith("restart") ? "timer_restart" : "timer_dismiss")
+                    .put("time", echoedTime);
+            }
+            default -> { return false; }
+        }
+        worker.execute(() -> {
+            try {
+                if (timer) {
+                    if (!on(Config.TIMERS)) return;
+                    ClockStops.Delivery delivery = clockStops.delivery(TIMER_STOP);
+                    if (delivery == null || !delivery.acceptsTimerAction(node, command.getLong("time"),
+                            System.currentTimeMillis())) return;
+                    command.put("session", delivery.session());
+                } else if (alarmAlertAction) {
+                    if (!on(Config.RING)) return;
+                    ClockStops.Delivery delivery = clockStops.delivery(ALARM_STOP);
+                    if (delivery == null || !delivery.acceptsAlarmAction(node, System.currentTimeMillis())) return;
+                    int id = delivery.alarmId();
+                    if (!ownsRingingAlarm(id, on(Config.ALARMS), on(Config.BEDTIME))) return;
+                    command.put("id", id).put("session", delivery.session());
+                } else {
+                    if (!on(Config.ALARMS)) return;
+                    if (command.has("id") && !sentPayloads.containsKey(command.getInt("id"))) return;
+                }
+                if (!nodes().contains(node) || !capabilityNodes(timer ? TIMER_CAPABILITY : ALARM_CAPABILITY).contains(node)) return;
+                if (SyncProvider.call(context, "queue", null,
+                        SyncProvider.value(command.toString())) == null) {
+                    status("watch", "transport_failed");
+                }
+            } catch (Exception e) { Log.w("WatchSync", "Unable to deliver Watch command", e); }
+        });
+        return true;
+    }
+
+    void observeCamera(Object message) throws Exception {
+        long issued = SystemClock.elapsedRealtimeNanos();
+        String path = (String) Reflect.invoke(message, "getPath", NONE);
+        if (!CameraProbe.PATH.equals(path)) return;
+        byte[] data = (byte[]) Reflect.invoke(message, "getData", NONE);
+        if (data == null || data.length == 0 || data.length > 4096) return;
+        String stage;
+        try {
+            JSONObject request = new JSONObject(new String(data, StandardCharsets.UTF_8));
+            String command = request.optString("msgId");
+            String mirroringType = null;
+            if ("notify-camera-controller-mirroring-type".equals(command)) {
+                JSONObject value = request.optJSONObject("value");
+                if (value == null) value = new JSONObject(request.optString("value", "{}"));
+                mirroringType = value.optString("mirroringType");
+            }
+            stage = CameraProbe.stage(path, command, mirroringType);
+        } catch (JSONException ignored) {
+            return;
+        }
+        if (stage == null) return;
+        String source = (String) Reflect.invoke(message, "getSourceNodeId", NONE);
+        if (source == null || source.isEmpty()) return;
+        cameraWorker.execute(() -> WatchModule.safely("check camera controller peer", () -> {
+            boolean diagnose = on(Config.CAMERA_PROBE);
+            boolean fresh = CameraProbe.freshShutter(issued, 0, SystemClock.elapsedRealtimeNanos());
+            boolean shutter = fresh && "shutter".equals(stage) && on(Config.CAMERA_SHUTTER);
+            boolean open = fresh && "open".equals(stage) && on(Config.CAMERA_OPEN);
+            if ((!diagnose && !shutter && !open) || !nodes().contains(source)) return;
+            if (diagnose) status("camera", stage);
+            if ((!shutter && !open) || !hasCameraCapability(source)) return;
+            if (open) openXiaomiCamera(issued, 0L);
+            if (shutter) {
+                var request = new Bundle();
+                request.putLong("issued", issued);
+                SyncProvider.call(context, "camera_shutter", null, request);
+            }
+        }));
+    }
+
+    static boolean hasBackgroundLaunchAccess(Context context) {
+        if (context == null) return false;
+        if (!Settings.canDrawOverlays(context)) return false;
+        try {
+            android.app.AppOpsManager ops = context.getSystemService(android.app.AppOpsManager.class);
+            if (ops != null) {
+                var checkOp = android.app.AppOpsManager.class.getMethod(
+                    "checkOpNoThrow", int.class, int.class, String.class);
+                Object mode = checkOp.invoke(ops, 10021, android.os.Process.myUid(), context.getPackageName());
+                if (mode instanceof Integer m && m != android.app.AppOpsManager.MODE_ALLOWED) {
+                    return false;
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+        }
+        return true;
+    }
+
+    void openXiaomiCamera(long issued, long previewSession) {
+        boolean preview = previewSession > 0L;
+        Bundle support = SyncProvider.call(context, "camera_supported", null, null);
+        long now = SystemClock.elapsedRealtimeNanos();
+        boolean fresh = preview ? issued > 0 && now >= issued && now - issued <= 8_000_000_000L
+            : CameraProbe.freshShutter(issued, 0, now);
+        boolean allowed = preview ? (on(Config.CAMERA_PREVIEW) || on(Config.CAMERA_OPEN)) : on(Config.CAMERA_OPEN);
+        if (!allowed || support == null || !support.getBoolean("available")
+                || !fresh || now - lastCameraLaunch < 1_000_000_000L
+                || !CameraShutterBridge.canUseCameraNow(context)) return;
+        lastCameraLaunch = now;
+        if (!hasBackgroundLaunchAccess(context)) {
+            Log.w("WatchSync", "Galaxy Watch plugin lacks background camera launch permission");
+            status("camera_preview", "bg_launch_denied");
+        }
+        Intent intent = new Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+            .setClassName(Config.CAMERA, "com.android.camera.Camera")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+        if (context.getPackageManager().resolveActivity(intent, 0) == null) {
+            intent = new Intent(Intent.ACTION_MAIN)
+                .setClassName(Config.CAMERA, "com.android.camera.Camera")
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+        }
+        if (preview) intent.putExtra(CameraShutterBridge.EXTRA_WATCH_SESSION, previewSession);
+        try {
+            context.startActivity(intent);
+        } catch (RuntimeException e) {
+            Log.w("WatchSync", "Unable to open Xiaomi Camera directly", e);
+        }
+    }
+
+    private boolean hasCameraCapability(String source) throws Exception {
+        return capabilityNodes(CameraProbe.WATCH_CAPABILITY).contains(source);
+    }
+
+    Set<String> capabilityNodes(String name) throws Exception {
+        Object capability = wire.capability(1, name);
+        if (capability == null) return Set.of();
+        Object peers = null;
+        for (String accessor : new String[]{"r", "getNodes"}) {
+            try {
+                peers = Reflect.invoke(capability, accessor, NONE);
+                if (peers instanceof Set<?>) break;
+            } catch (ReflectiveOperationException ignored) {
+            }
+        }
+        if (!(peers instanceof Set<?> set)) {
+            return capabilityFallback(name);
+        }
+        Set<String> ids = new HashSet<>();
+        for (Object peer : set) {
+            String id = wire.nodeId(peer);
+            if (id != null) ids.add(id);
+        }
+        return ids.isEmpty() ? capabilityFallback(name) : ids;
+    }
+
+    // The 2.2.15 plugin moved CapabilityInfo's node accessor; when it cannot be read, trust the
+    // connected watch for the alarm and timer capabilities instead of silently dropping alerts.
+    private Set<String> capabilityFallback(String name) throws Exception {
+        if (!ALARM_CAPABILITY.equals(name) && !TIMER_CAPABILITY.equals(name)) return Set.of();
+        Set<String> connected = nodes();
+        if (!connected.isEmpty()) Log.i("WatchSync", "capability " + name + " unavailable, assuming connected watch");
+        return connected;
+    }
+
+    void observeCameraGate() {
+        cameraWorker.execute(() -> {
+            if (on(Config.CAMERA_PROBE)) status("camera_gate", "unsupported_phone");
+        });
+    }
+
+    void onDndItem(Object item) throws Exception {
+        if (!on(Config.DND)) return;
+        Uri uri = (Uri) Reflect.invoke(item, "getUri", NONE);
+        if (!DND_PATH.equals(uri.getPath()) || uri.getHost() == null) return;
+        var wrapper = wire.wrap(item);
+        Object map = Reflect.get(wrapper, "b");
+        if (!"watch".equals(Reflect.invoke(map, "l", new Class<?>[]{String.class}, "from"))) return;
+        boolean on = (Boolean) Reflect.invoke(map, "d", new Class<?>[]{String.class, boolean.class},
+            "booleanIsChecked", false);
+        int duration = (Integer) Reflect.invoke(map, "i", new Class<?>[]{String.class, int.class}, "intZenDuration", 0);
+        long end = (Long) Reflect.invoke(map, "k", new Class<?>[]{String.class, long.class}, "longZenDurationEndtime", 0L);
+        worker.execute(() -> {
+            try {
+                if (!on(Config.DND) || !nodes().contains(uri.getHost())) return;
+                Bundle request = new Bundle();
+                request.putBoolean("on", on);
+                request.putInt("duration_minutes", duration);
+                request.putLong("end_at_ms", end);
+                SyncProvider.call(context, "dnd_request", null, request);
+            } catch (Exception e) { Log.w("WatchSync", "Unable to apply watch DND", e); }
+        });
+    }
+
+    Set<String> nodes() throws Exception {
+        Object result = wire.connectedNodes();
+        Set<String> ids = new HashSet<>();
+        if (result instanceof List<?> list) {
+            for (Object node : list) {
+                String id = wire.nodeId(node);
+                if (id != null) ids.add(id);
+            }
+        }
+        return ids;
+    }
+
+    void sendTo(String node, String path, String payload) throws Exception {
+        wire.send(node, path, payload.getBytes(StandardCharsets.UTF_8));
+    }
+
+    void publishWeather(byte[] payload) throws Exception {
+        Object item = dataItem(WeatherBridge.DATA_PATH);
+        Reflect.invoke(Reflect.get(item, "b"), "r", new Class<?>[]{String.class, byte[].class}, "weather_dto", payload);
+        put(item);
+    }
+
+    void retireLegacyWeather() throws Exception {
+        Uri uri = ownedItemUri(WeatherBridge.DATA_PATH);
+        Object item = wire.get(uri);
+        if (item == null || !uri.equals(Reflect.invoke(item, "getUri", NONE))) return;
+        Object mapItem = wire.wrap(item);
+        byte[] payload = (byte[]) Reflect.invoke(Reflect.get(mapItem, "b"), "e", new Class<?>[]{String.class}, "weather_dto");
+        if (WeatherPayload.isLegacySnapshot(payload)) wire.delete(uri);
+    }
+
+    void deleteOwnedItem(String path) throws Exception {
+        wire.delete(ownedItemUri(path));
+    }
+
+    private Uri ownedItemUri(String path) throws Exception {
+        String origin = wire.nodeId(wire.localNode());
+        if (origin == null || origin.isBlank()) throw new IllegalStateException("Wear node is unavailable");
+        return new Uri.Builder().scheme("wear").authority(origin).path(path).build();
+    }
+
+    private Object dataItem(String path) throws Exception {
+        return wire.item(path);
+    }
+
+    private void put(Object item) throws Exception {
+        wire.put(wire.asPutDataRequest(item));
+    }
+
+    private void putString(Object item, String key, String value) throws Exception {
+        Reflect.invoke(Reflect.get(item, "b"), "w", new Class<?>[]{String.class, String.class}, key, value);
+    }
+    private void putBoolean(Object item, String key, boolean value) throws Exception {
+        Reflect.invoke(Reflect.get(item, "b"), "q", new Class<?>[]{String.class, boolean.class}, key, value);
+    }
+    private void putInt(Object item, String key, int value) throws Exception {
+        Reflect.invoke(Reflect.get(item, "b"), "u", new Class<?>[]{String.class, int.class}, key, value);
+    }
+    private void putLong(Object item, String key, long value) throws Exception {
+        Reflect.invoke(Reflect.get(item, "b"), "v", new Class<?>[]{String.class, long.class}, key, value);
+    }
+
+    private Class<?> type(String name) throws ClassNotFoundException { return Reflect.type(loader, name); }
+
+    private Object client(String selector) throws Exception {
+        return wire.client(selector, context);
+    }
+
+    private Object await(Object task) throws Exception {
+        return wire.await(task);
+    }
+
+    boolean status(String key, String value) {
+        try {
+            SyncProvider.call(context, "status", key, SyncProvider.value(value));
+            return true;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean recent(long stamp, long maxAge) {
+        long age = System.currentTimeMillis() - stamp;
+        return age >= 0 && age < maxAge;
+    }
+}

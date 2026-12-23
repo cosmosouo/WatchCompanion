@@ -6,7 +6,12 @@
 
 [前往 GitHub Releases 下载 APK](https://github.com/cosmosouo/WatchCompanion/releases)
 
-已安装本项目原签名版本的用户可覆盖安装 v1.6.0。检查更新、下载应用、查看配对指引和打开系统设置均可直接使用。批量配置权限与通用后台保活需要先启动 Shizuku 13 或更高版本；静默安装支持 Shizuku、Dhizuku 与 Root；小米 HyperOS 省电策略「无限制」与进程冻结检测支持 Root 一键执行与回滚恢复。
+自 **v2.0.0** 起提供双版本（双包名隔离，可按需选择）：
+
+- **星表互联 Lite**（`cn.watchcompanion.toolbox`，Android 9+）：轻量化免 Root 版本，专注三星穿戴配套应用查更下载、Shizuku/Dhizuku 静默安装、一键权限配置、通知使用权管理与通用后台保活。已安装 `v1.4.0`–`v1.6.0` 原签名版本的用户可直接覆盖升级。
+- **星表互联 Root**（`cn.watchcompanion.toolbox.root`，Android 13+，需 Root + LSPosed）：在完整包含 Lite 版全部功能的基础上，新增「系统联动」与「健康生态」模块，深度整合通知/闹钟/睡眠/勿扰/日历/备忘录/短信/天气/相机/小米耳机/媒体等手表联动能力，以及三星健康区域与实验室解锁、SHM 血压/ECG/睡眠呼吸暂停兼容、小米健康/体脂秤数据桥接与 HyperOS 4 适配。
+
+检查更新、下载应用、查看配对指引和打开系统设置均可直接使用。批量配置权限与通用后台保活需要先启动 Shizuku 13 或更高版本；静默安装支持 Shizuku、Dhizuku 与 Root；小米 HyperOS 省电策略「无限制」与进程冻结检测支持 Root 一键执行与回滚恢复。
 
 「应用更新」按以下顺序显示下载清单。首页进度统计三项必装应用，「检查全部更新」同时检查可选应用和已识别的型号插件。
 
@@ -79,7 +84,7 @@ Aptoide 的目录 SHA-1、下载文件摘要、设备要求和三星发布证书
 
 ## 从源码构建
 
-这是原生 Java Android 工程。使用 JDK 17、Android SDK 35、Build Tools 35.0.0、Gradle 8.13 和 Android Gradle Plugin 8.13.2。在工程目录执行 `gradle :app:assembleDebug` 可生成调试 APK。也可在 Android Studio 打开工程，并使用自己的密钥生成发布包。覆盖安装需要使用相同签名。
+这是原生 Java Android 工程。使用 JDK 17、Android SDK 35、Build Tools 35.0.0、Gradle 8.13 和 Android Gradle Plugin 8.13.2。在工程目录执行 `gradle :app:assembleLiteRelease :app:assembleRootRelease` 可分别构建 Lite 与 Root 发布包（或使用 `assembleLiteDebug` / `assembleRootDebug` 构建调试包）。也可在 Android Studio 打开工程，并使用自己的密钥生成发布包。覆盖安装需要使用相同签名。
 
 Shizuku 的依赖固定为 `dev.rikka.shizuku:api:13.1.5` 和 `dev.rikka.shizuku:provider:13.1.5`。授权服务只接受本助手的本地调用，仅实现配套应用的指定运行时权限和经用户选择的通知服务授权。[Shizuku API](https://github.com/RikkaApps/Shizuku-API)
 

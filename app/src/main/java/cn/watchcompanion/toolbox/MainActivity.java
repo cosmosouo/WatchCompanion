@@ -23,7 +23,7 @@ import rikka.shizuku.Shizuku;
 
 public final class MainActivity extends Activity {
     private static final int PICK=31, SOURCES=32, SHIZUKU=33;
-    private enum ShizukuTask { PERMISSIONS, KEEP_ALIVE, FORCE_STOP }
+    private enum ShizukuTask { PERMISSIONS, KEEP_ALIVE, FORCE_STOP, TOGGLE_LISTENER }
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService workers=Executors.newFixedThreadPool(3);
     private final Map<String,Catalog.Release> releases=new HashMap<>();
@@ -45,12 +45,13 @@ public final class MainActivity extends Activity {
     private Dialog mirrorDialog;
     private Runnable reopenSheet;
     private Button grantButton;
-    private int previousTab = -1, workPercent = -1;
-    private boolean permissions, busy, waitingAuth, binding, executing, serviceAttached;
+    private int activeTab = 0, previousTab = -1, workPercent = -1;
+    private boolean busy, waitingAuth, binding, executing, serviceAttached, restoringScroll;
     private String pickId, workLabel=""; private AtomicBoolean cancellation;
     private Shizuku.UserServiceArgs serviceArgs;
     private ShizukuTask pendingShizukuTask = ShizukuTask.PERMISSIONS;
     private List<String> accessSelection; private boolean accessMirror; private boolean accessKeepAlive;
+    private String pendingListenerPkg; private ComponentName pendingListenerComponent; private boolean pendingListenerEnable;
     private EnumSet<PermissionRules.Extra> accessExtras;
     private List<KeepAliveEngine.PackageStatus> keepAliveStatuses = Collections.emptyList();
 
@@ -96,7 +97,7 @@ public final class MainActivity extends Activity {
             @Override public void openThemeSheet() { appearanceSheet(); }
             @Override public void openInstallerSheet() { installerSheet(); }
             @Override public void openHistoryPicker() { historyAppPickerSheet(); }
-            @Override public void openPermissionsTab() { switchPage(true); }
+            @Override public void openPermissionsTab() { switchToTab(EditionCapabilities.accessTabIndex()); }
             @Override public void openPairingGuide() { guides.pairingSheet(); }
             @Override public void openBackgroundGuide() { guides.backgroundSheet(); }
             @Override public void openSyncGuide() { guides.syncSheet(); }
@@ -110,7 +111,7 @@ public final class MainActivity extends Activity {
             @Override public void openCompanion(String id) { MainActivity.this.openCompanion(id); }
             @Override public void openIntent(Intent intent) { go(intent); }
             @Override public void openAppDetails(String id) { details(id); }
-            @Override public void openAppDownload(String id) { switchPage(false); appSheet(id); }
+            @Override public void openAppDownload(String id) { switchToTab(0); appSheet(id); }
             @Override public boolean isXiaomiOrHyperOs() { return KeepAliveEngine.isXiaomiOrHyperOs(MainActivity.this); }
             @Override public boolean hasHyperOsBackups() { return KeepAliveEngine.hasBackups(MainActivity.this); }
             @Override public List<KeepAliveEngine.PackageStatus> keepAliveStatuses() { return currentKeepAliveStatuses(); }
@@ -120,22 +121,40 @@ public final class MainActivity extends Activity {
             @Override public void runHyperOsRootRestore() { MainActivity.this.confirmHyperOsRootRestore(); }
             @Override public void runShizukuForceStop() { MainActivity.this.startShizukuForceStop(); }
         });
-        permissions=saved!=null && saved.getBoolean("permissions"); pickId=saved==null?null:saved.getString("pickId");
-        serviceArgs=new Shizuku.UserServiceArgs(new ComponentName(this,PermissionService.class)).daemon(false).processNameSuffix("watch_permissions").version(2);
+        if (saved != null) {
+            if (saved.containsKey("activeTab")) activeTab = saved.getInt("activeTab", 0);
+            else if (saved.getBoolean("permissions")) activeTab = EditionCapabilities.accessTabIndex();
+        }
+        if (activeTab < 0 || activeTab >= EditionCapabilities.tabCount()) activeTab = 0;
+        pickId=saved==null?null:saved.getString("pickId");
+        serviceArgs=new Shizuku.UserServiceArgs(new ComponentName(this,PermissionService.class)).daemon(false).processNameSuffix("watch_permissions").version(3);
         Shizuku.addBinderReceivedListenerSticky(binderReady); Shizuku.addBinderDeadListener(binderLost);
         Shizuku.addRequestPermissionResultListener(permissionResult);
+        EditionCapabilities.onActivityCreate(this, () -> ui(this::render));
         render();
     }
-    @Override protected void onResume() { super.onResume(); if(apps!=null){transfers.tidy();render();} }
-    @Override protected void onSaveInstanceState(Bundle out) {super.onSaveInstanceState(out);out.putBoolean("permissions",permissions);out.putString("pickId",pickId);}
+    @Override protected void onResume() { super.onResume(); EditionCapabilities.onActivityResume(this); if(apps!=null){transfers.tidy();render();} }
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putInt("activeTab", activeTab);
+        out.putBoolean("permissions", EditionCapabilities.isAccessTab(activeTab));
+        out.putString("pickId", pickId);
+    }
     @Override protected void onDestroy() {
         if(cancellation!=null) cancellation.set(true); workers.shutdownNow(); main.removeCallbacksAndMessages(null);
         if (networkMonitor != null) networkMonitor.stop();
         Shizuku.removeBinderReceivedListener(binderReady);Shizuku.removeBinderDeadListener(binderLost);Shizuku.removeRequestPermissionResultListener(permissionResult);
+        EditionCapabilities.onActivityDestroy(this);
         if (visibleSheet != null) visibleSheet.dialog.dismiss();
         if (mirrorDialog != null) mirrorDialog.dismiss();
         detachService();super.onDestroy();
     }
+    Apps apps() { return apps; }
+    void refreshUi() { ui(this::render); }
+    void toast(String message) { ui(() -> note(message)); }
+    void alert(String title, String description) { ui(() -> message(title, description)); }
+    void openAppDetails(String id) { details(id); }
+    void openIntentSafe(Intent intent) { go(intent); }
     private void ui(Runnable action) { main.post(()->{if(!isFinishing()&&!isDestroyed()) action.run();}); }
     private void note(String message) { Toast.makeText(this, message, Toast.LENGTH_LONG).show(); }
     private void message(String title, String description) {
@@ -152,19 +171,21 @@ public final class MainActivity extends Activity {
         Intent launch = apps.pm.getLaunchIntentForPackage(id);
         if (launch != null) { go(launch); return; }
         if (apps.installed(id) == null) {
-            note("先在应用更新页安装" + apps.title(id)); switchPage(false);
+            note("先在应用更新页安装" + apps.title(id)); switchToTab(0);
         } else details(id);
     }
     private void openShizuku() {
         Intent launch = apps.pm.getLaunchIntentForPackage("moe.shizuku.privileged.api");
         if (launch != null) go(launch); else web("https://shizuku.rikka.app/zh-hans/guide/setup/");
     }
-    private String pageKey() { return permissions ? "access" : "updates"; }
-    private void switchPage(boolean access) {
-        if (access == permissions) { if (scroll != null) scroll.smoothScrollTo(0, 0); return; }
-        if (scroll != null && scroll.isLaidOut()) scrollOffsets.put(pageKey(), scroll.getScrollY());
-        previousTab = permissions ? 1 : 0;
-        permissions = access; scroll = null; render();
+    private String pageKey() { return EditionCapabilities.tabKey(activeTab); }
+    void switchToTab(int tab) {
+        if (tab < 0 || tab >= EditionCapabilities.tabCount()) tab = 0;
+        if (tab == activeTab) { if (scroll != null) scroll.smoothScrollTo(0, 0); return; }
+        if (scroll != null && scroll.isLaidOut() && !restoringScroll) scrollOffsets.put(pageKey(), scroll.getScrollY());
+        restoringScroll = false;
+        previousTab = activeTab;
+        activeTab = tab; scroll = null; render();
     }
     @Override public void onConfigurationChanged(android.content.res.Configuration configuration) {
         super.onConfigurationChanged(configuration);
@@ -174,7 +195,7 @@ public final class MainActivity extends Activity {
         render();
         if (restore != null) restore.run();
     }
-    private void showSheet(UiOverlays.BottomSheet sheet, Runnable reopen) {
+    void showSheet(UiOverlays.BottomSheet sheet, Runnable reopen) {
         visibleSheet = sheet;
         reopenSheet = reopen;
         sheet.dialog.setOnDismissListener(ignored -> {
@@ -270,18 +291,20 @@ public final class MainActivity extends Activity {
     }
     private void render() {
         if (isDestroyed() || apps == null) return;
-        if (scroll != null && scroll.isLaidOut()) scrollOffsets.put(pageKey(), scroll.getScrollY());
+        if (scroll != null && scroll.isLaidOut() && !restoringScroll) scrollOffsets.put(pageKey(), scroll.getScrollY());
         u = new CompanionUi(this, ThemeConfig.load(this));
         u.windowColors(getWindow());
         grantButton = null;
         LinearLayout root = u.column();
         root.setGravity(Gravity.CENTER_HORIZONTAL);
         root.setBackgroundColor(u.paper);
+        root.setFocusableInTouchMode(true);
         UiChrome.applySafeInsets(root, 0, 0, 0, 0);
         setContentView(root);
+        root.requestFocus();
 
         int width = u.tokens.contentWidthPx();
-        root.addView(UiChrome.topBar(u.controls, u.tr("星表互联"), u.tr("外观设置"), u.tr("设置"),
+        root.addView(UiChrome.topBar(u.controls, EditionCapabilities.appTitle(u), u.tr("外观设置"), u.tr("设置"),
                 this::appearanceSheet, this::settingsSheet), width, CompanionUi.WRAP);
         if (busy) drawProgress(root, width); else { progress = null; meter = null; }
 
@@ -292,8 +315,10 @@ public final class MainActivity extends Activity {
         page = u.column();
         u.controls.pad(page, DesignTokens.SPACE_5, DesignTokens.SPACE_2, DesignTokens.SPACE_5, DesignTokens.SPACE_6);
         scroll.addView(page);
-        page.addView(u.controls.pageTitle(permissions ? u.tr("权限设置") : u.tr("应用更新")));
-        if (permissions) drawAccess(); else drawUpdates();
+        page.addView(u.controls.pageTitle(EditionCapabilities.tabTitle(u, activeTab)));
+        if (activeTab == 0) drawUpdates();
+        else if (EditionCapabilities.isAccessTab(activeTab)) drawAccess();
+        else EditionCapabilities.drawExtraTab(this, page, u, activeTab);
 
         View dockDivider = new View(u.context);
         dockDivider.setBackgroundColor(u.border);
@@ -301,12 +326,56 @@ public final class MainActivity extends Activity {
         LinearLayout dock = u.column();
         u.controls.pad(dock, DesignTokens.SPACE_4, DesignTokens.SPACE_2, DesignTokens.SPACE_4, DesignTokens.SPACE_3);
         root.addView(dock, width, CompanionUi.WRAP);
-        dock.addView(u.tabDock(permissions, previousTab, () -> switchPage(false), () -> switchPage(true)));
+        dock.addView(u.tabDock(EditionCapabilities.buildTabs(u, this), activeTab, previousTab));
         previousTab = -1;
 
         final ScrollView target = scroll;
-        int offset = scrollOffsets.getOrDefault(pageKey(), 0);
-        if (offset > 0) target.post(() -> target.scrollTo(0, offset));
+        final String currentKey = pageKey();
+        target.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
+            if (!restoringScroll && v == scroll) {
+                scrollOffsets.put(currentKey, scrollY);
+            }
+        });
+        int offset = scrollOffsets.getOrDefault(currentKey, 0);
+        if (offset > 0) {
+            restoringScroll = true;
+            target.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+                @Override public boolean onPreDraw() {
+                    if (target != scroll) {
+                        if (target.getViewTreeObserver().isAlive()) {
+                            target.getViewTreeObserver().removeOnPreDrawListener(this);
+                        }
+                        return true;
+                    }
+                    if (target.getHeight() <= 0 || target.getChildCount() == 0) {
+                        return true;
+                    }
+                    int maxScroll = Math.max(0, target.getChildAt(0).getHeight()
+                            - (target.getHeight() - target.getPaddingTop() - target.getPaddingBottom()));
+                    int clamped = Math.min(offset, maxScroll);
+                    target.scrollTo(0, clamped);
+                    scrollOffsets.put(currentKey, clamped);
+                    restoringScroll = false;
+                    if (target.getViewTreeObserver().isAlive()) {
+                        target.getViewTreeObserver().removeOnPreDrawListener(this);
+                    }
+                    return true;
+                }
+            });
+            target.post(() -> {
+                if (target == scroll && restoringScroll && target.isLaidOut()
+                        && target.getHeight() > 0 && target.getChildCount() > 0) {
+                    int maxScroll = Math.max(0, target.getChildAt(0).getHeight()
+                            - (target.getHeight() - target.getPaddingTop() - target.getPaddingBottom()));
+                    int clamped = Math.min(offset, maxScroll);
+                    target.scrollTo(0, clamped);
+                    scrollOffsets.put(currentKey, clamped);
+                    restoringScroll = false;
+                }
+            });
+        } else {
+            restoringScroll = false;
+        }
     }
     private void drawProgress(LinearLayout root, int width) {
         LinearLayout area = u.column();
@@ -416,7 +485,7 @@ public final class MainActivity extends Activity {
         page.addView(box);
         LinearLayout top = u.row();
         box.addView(top);
-        top.addView(u.tile(R.drawable.ic_update, 36, u.warning, u.surface), u.dp(36), u.dp(36));
+        top.addView(appBadge(paused.id, 36, u.warning, u.surface, apps.installed(paused.id)), u.dp(36), u.dp(36));
         u.gap(top, DesignTokens.SPACE_3);
         LinearLayout infoCol = u.column();
         u.weight(top, infoCol);
@@ -455,7 +524,7 @@ public final class MainActivity extends Activity {
         page.addView(ready);
         LinearLayout top = u.row();
         ready.addView(top);
-        top.addView(u.tile(R.drawable.ic_check, 36, u.good, u.surface), u.dp(36), u.dp(36));
+        top.addView(appBadge(id, 36, u.good, u.surface, apps.installed(id)), u.dp(36), u.dp(36));
         u.gap(top, DesignTokens.SPACE_3);
         LinearLayout infoCol = u.column();
         u.weight(top, infoCol);
@@ -484,6 +553,15 @@ public final class MainActivity extends Activity {
         if (Catalog.SAMSUNG_PAY.equals(id)) return R.drawable.ic_card;
         if (Catalog.OS.equals(id)) return R.drawable.ic_layers;
         return R.drawable.ic_plugin;
+    }
+    private FrameLayout appBadge(String id, int sizeDp, int fallbackFg, int fallbackBg, PackageInfo local) {
+        FrameLayout tile = u.tile(appIcon(id), sizeDp, fallbackFg, fallbackBg);
+        if (id != null && !id.isEmpty()) {
+            int sizePx = u.dp(sizeDp);
+            int radiusPx = u.dp(sizeDp >= 40 ? 11 : 10);
+            AppIcons.bind(this, apps.pm, tile, id, local, sizePx, radiusPx, u.border, workers, main);
+        }
+        return tile;
     }
     private String installedVersion(PackageInfo local) {
         return local.versionName == null || local.versionName.isEmpty() ? Long.toString(local.getLongVersionCode()) : local.versionName;
@@ -533,7 +611,7 @@ public final class MainActivity extends Activity {
         int fg = Catalog.HEALTH.equals(id) ? u.good : Catalog.OS.equals(id) ? u.info : u.accent;
         int bg = Catalog.HEALTH.equals(id) ? u.goodSoft : Catalog.OS.equals(id) ? u.infoSoft : u.accentSoft;
         if (u.wideForArtwork()) {
-            detail.addView(u.tile(appIcon(id), 38, fg, bg), u.dp(38), u.dp(38));
+            detail.addView(appBadge(id, 40, fg, bg, local), u.dp(40), u.dp(40));
             u.gap(detail, DesignTokens.SPACE_3);
         }
         LinearLayout label = u.column(); u.weight(detail, label);
@@ -701,6 +779,10 @@ public final class MainActivity extends Activity {
                     for (String id : ids) {
                         Catalog.Release batchRelease = foundMap.get(id);
                         if (batchRelease != null) {
+                            if (!batchRelease.iconUrl.isEmpty()) {
+                                AppIcons.rememberIconUrl(MainActivity.this, id, batchRelease.iconUrl);
+                                AppIcons.refreshFromRememberedUrl(MainActivity.this, id, apps.installed(id), workers, main);
+                            }
                             releases.put(id, batchRelease); issues.remove(id); ok[0]++; pending[0]--;
                         } else {
                             remaining.add(id);
@@ -730,7 +812,13 @@ public final class MainActivity extends Activity {
                 catch (Exception e) { problem = error(e); }
                 final Catalog.Release found = result; final String reason = problem;
                 ui(() -> {
-                    if (found != null) { releases.put(id, found); issues.remove(id); ok[0]++; }
+                    if (found != null) {
+                        if (!found.iconUrl.isEmpty()) {
+                            AppIcons.rememberIconUrl(MainActivity.this, id, found.iconUrl);
+                            AppIcons.refreshFromRememberedUrl(MainActivity.this, id, apps.installed(id), workers, main);
+                        }
+                        releases.put(id, found); issues.remove(id); ok[0]++;
+                    }
                     else { releases.remove(id); issues.put(id, "检查失败 · " + reason); }
                     if (--pending[0] == 0) {
                         if (includesStore) apps.prefs.edit().putLong("checked." + store.key, System.currentTimeMillis()).apply();
@@ -989,6 +1077,7 @@ public final class MainActivity extends Activity {
             boolean hasManager = apps.pm.getLaunchIntentForPackage("moe.shizuku.privileged.api") != null;
             statusBox.addView(u.button(hasManager ? "打开 Shizuku" : "查看启动指南", 0, true, this::openShizuku), CompanionUi.WRAP, CompanionUi.WRAP);
         }
+        EditionCapabilities.drawRootAccessSection(this, page, u);
         guides.drawSection(page);
 
         u.section(page, "选择应用");
@@ -1030,7 +1119,7 @@ public final class MainActivity extends Activity {
                     "还未检测到可配置的配对组件",
                     "请先在应用更新页安装三星智能穿戴、三星健康或对应表款插件。",
                     "前往安装配套应用",
-                    () -> switchPage(false)
+                    () -> switchToTab(0)
             ));
         }
 
@@ -1058,10 +1147,7 @@ public final class MainActivity extends Activity {
         settings.addView(grantButton, CompanionUi.MATCH, CompanionUi.WRAP);
         updateGrantButton(status, selectable);
 
-        u.gap(page, DesignTokens.SPACE_3);
-        LinearLayout manual = u.controls.surfaceCard(DesignTokens.SPACE_1, DesignTokens.SPACE_1);
-        page.addView(manual);
-        u.linkRow(manual, R.drawable.ic_sliders, "系统通知使用权", "查看或更改可读取通知的应用", () -> go(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
+        drawNotificationListenerSection(status);
 
         String result = apps.prefs.getString("result", "");
         if (!result.isEmpty()) {
@@ -1090,6 +1176,140 @@ public final class MainActivity extends Activity {
         settings.addView(choice, CompanionUi.MATCH, CompanionUi.WRAP);
         settings.addView(u.type(explanation, 13, u.muted, 400));
         u.gap(settings, DesignTokens.SPACE_3);
+    }
+    private void drawNotificationListenerSection(int shizukuStatus) {
+        u.section(page, "系统通知使用权");
+        LinearLayout card = u.controls.surfaceCard(DesignTokens.SPACE_4, DesignTokens.SPACE_3);
+        page.addView(card);
+        boolean rootReady = EditionCapabilities.canToggleNotificationListenerWithRoot();
+        String channelHint;
+        if (rootReady && shizukuStatus == 3) {
+            channelHint = "实时读取系统授权状态 · 已连接 Root 与 Shizuku，可在本页直接一键开关。";
+        } else if (rootReady) {
+            channelHint = "实时读取系统授权状态 · Root 通道已就绪，可在本页直接一键开关。";
+        } else if (shizukuStatus == 3) {
+            channelHint = "实时读取系统授权状态 · Shizuku 已授权，可在本页直接一键开关。";
+        } else if (shizukuStatus == 2) {
+            channelHint = "实时读取系统授权状态 · 点击下方开关后将请求 Shizuku 授权并自动切换。";
+        } else {
+            channelHint = "实时读取系统授权状态 · 启动 Shizuku（或使用 Root 版）可本页一键开关，也可前往系统页手动设置。";
+        }
+        card.addView(u.type(channelHint, 13, u.muted, 400));
+
+        int rendered = 0;
+        for (String id : apps.ids()) {
+            if (!PermissionRules.canMirror(id)) continue;
+            PackageInfo local = apps.installed(id);
+            if (local == null) continue;
+            List<ComponentName> listeners = apps.listeners(id);
+            if (listeners.isEmpty()) continue;
+            boolean trusted = apps.trusted(local);
+            String appTitle = apps.title(id);
+            for (ComponentName component : listeners) {
+                u.gap(card, DesignTokens.SPACE_2);
+                u.rule(card);
+                u.gap(card, DesignTokens.SPACE_2);
+                rendered++;
+                boolean enabled = apps.listenerEnabled(component);
+                LinearLayout row = u.row();
+                row.setMinimumHeight(u.dp(56));
+                card.addView(row, CompanionUi.MATCH, CompanionUi.WRAP);
+                if (u.wideForArtwork()) {
+                    row.addView(appBadge(id, 36, enabled ? u.good : u.accent, enabled ? u.goodSoft : u.accentSoft, local), u.dp(36), u.dp(36));
+                    u.gap(row, DesignTokens.SPACE_3);
+                }
+                LinearLayout info = u.column();
+                u.weight(row, info);
+                String displayTitle = listeners.size() > 1
+                        ? appTitle + " · " + shortClassName(component)
+                        : appTitle;
+                info.addView(u.type(displayTitle, 15, u.ink, 600));
+                u.gap(info, DesignTokens.SPACE_1);
+                TextView pill = !trusted
+                        ? u.controls.statusPill("签名待核对", u.warning, u.warningSoft)
+                        : (enabled
+                                ? u.controls.statusPill("已开启", u.good, u.goodSoft)
+                                : u.controls.statusPill("未开启", u.muted, u.subtle));
+                info.addView(pill, CompanionUi.WRAP, CompanionUi.WRAP);
+                u.gap(row, DesignTokens.SPACE_2);
+                Switch toggle = u.controls.styledSwitch("", enabled, (view, targetState) ->
+                        onToggleNotificationListener(id, component, targetState, trusted, shizukuStatus));
+                toggle.setContentDescription(displayTitle + " 通知使用权");
+                toggle.setMinimumWidth(u.dp(DesignTokens.TOUCH_MIN));
+                toggle.setEnabled(!busy && !waitingAuth);
+                row.addView(toggle, CompanionUi.WRAP, CompanionUi.WRAP);
+            }
+        }
+        if (rendered == 0) {
+            u.gap(card, DesignTokens.SPACE_2);
+            card.addView(u.type("未检测到支持通知读取的已安装穿戴组件（如三星智能穿戴或手表插件）。", 13, u.tertiary, 400));
+        }
+        u.gap(card, DesignTokens.SPACE_2);
+        u.rule(card);
+        u.gap(card, DesignTokens.SPACE_1);
+        u.linkRow(card, R.drawable.ic_sliders, "打开系统通知使用权页面", "手动核对或系统兜底入口",
+                () -> go(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
+    }
+    private static String shortClassName(ComponentName component) {
+        String className = component.getClassName();
+        int dot = className.lastIndexOf('.');
+        return dot >= 0 && dot + 1 < className.length() ? className.substring(dot + 1) : className;
+    }
+    private void onToggleNotificationListener(String id, ComponentName component, boolean enable,
+                                              boolean trusted, int shizukuStatus) {
+        if (!trusted) {
+            render();
+            if (Catalog.plugin(id)) {
+                reviewTrust(id);
+            } else {
+                note("请先核对应用签名后再切换通知使用权");
+            }
+            return;
+        }
+        if (EditionCapabilities.canToggleNotificationListenerWithRoot()) {
+            toggleNotificationListenerWithRoot(id, component, enable);
+            return;
+        }
+        if (shizukuStatus >= 2) {
+            if (!free()) { render(); return; }
+            pendingShizukuTask = ShizukuTask.TOGGLE_LISTENER;
+            pendingListenerPkg = id;
+            pendingListenerComponent = component;
+            pendingListenerEnable = enable;
+            launchShizukuService();
+            return;
+        }
+        render();
+        u.modal("需要 Root 或 Shizuku 通道",
+                        "当前未检测到 Root 或 Shizuku 服务，无法直接写入系统通知使用权。你可以先启动 Shizuku，或前往系统设置页手动开启。")
+                .negative("前往系统设置", () -> go(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)))
+                .positive("启动 Shizuku", this::openShizuku)
+                .show();
+    }
+    private void toggleNotificationListenerWithRoot(String id, ComponentName component, boolean enable) {
+        if (!free()) { render(); return; }
+        String appTitle = apps.title(id);
+        begin((enable ? "正在通过 Root 开启 " : "正在通过 Root 关闭 ") + appTitle + " 通知使用权…", false);
+        workers.execute(() -> {
+            String failure = "";
+            try {
+                failure = EditionCapabilities.setNotificationListenerWithRoot(this, apps, id, component, enable);
+            } catch (Exception error) {
+                failure = error(error);
+            }
+            String finalFailure = failure;
+            ui(() -> {
+                finishWork();
+                if (finalFailure == null || finalFailure.isEmpty()) {
+                    note((enable ? "已开启 " : "已关闭 ") + appTitle + " 的系统通知使用权");
+                } else {
+                    u.modal("通知使用权切换未完成", finalFailure)
+                            .negative("前往系统设置", () -> go(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)))
+                            .positive("知道了", null)
+                            .show();
+                }
+            });
+        });
     }
     private void updateGrantButton(int status, List<String> selectable) {
         if (grantButton == null) return;
@@ -1310,10 +1530,13 @@ public final class MainActivity extends Activity {
         @Override public void onServiceConnected(ComponentName name,IBinder service){ui(()->{
             if(!binding||executing)return;executing=true;main.removeCallbacks(serviceTimeout);setProgress("正在配置并核验授权结果…");
             ShizukuTask task=pendingShizukuTask;
-            List<String> targets=new ArrayList<>(accessSelection);
+            List<String> targets=accessSelection==null?Collections.emptyList():new ArrayList<>(accessSelection);
             boolean mirror=accessMirror;
             boolean keepAlive=accessKeepAlive;
             Set<PermissionRules.Extra> extras=accessExtras==null?EnumSet.noneOf(PermissionRules.Extra.class):EnumSet.copyOf(accessExtras);
+            String listenerPkg = pendingListenerPkg;
+            ComponentName listenerComponent = pendingListenerComponent;
+            boolean listenerEnable = pendingListenerEnable;
             workers.execute(()->{
                 String result;
                 try{
@@ -1321,6 +1544,8 @@ public final class MainActivity extends Activity {
                         result=Access.applyKeepAlive(apps,service,targets);
                     }else if(task==ShizukuTask.FORCE_STOP){
                         result=Access.forceStopComponents(apps,service,targets);
+                    }else if(task==ShizukuTask.TOGGLE_LISTENER){
+                        result=Access.toggleListener(apps,service,listenerPkg,listenerComponent,listenerEnable);
                     }else{
                         result=Access.configure(apps,service,targets,mirror,extras,keepAlive);
                     }
@@ -1330,7 +1555,7 @@ public final class MainActivity extends Activity {
                 String report=result;
                 ui(()->{
                     binding=false;executing=false;detachService();
-                    if(task!=ShizukuTask.FORCE_STOP){
+                    if(task!=ShizukuTask.FORCE_STOP && task!=ShizukuTask.TOGGLE_LISTENER){
                         apps.prefs.edit().putString("result",report).putLong("configured",System.currentTimeMillis()).apply();
                     }
                     finishWork();
@@ -1342,6 +1567,16 @@ public final class MainActivity extends Activity {
                                 .show();
                     }else if(task==ShizukuTask.FORCE_STOP){
                         message("强行停止结果",report);
+                    }else if(task==ShizukuTask.TOGGLE_LISTENER){
+                        String title = listenerPkg == null ? "应用" : apps.title(listenerPkg);
+                        if (report == null || report.isEmpty()) {
+                            note((listenerEnable ? "已开启 " : "已关闭 ") + title + " 的系统通知使用权");
+                        } else {
+                            u.modal("通知使用权切换未完成", report)
+                                    .negative("前往系统设置", () -> go(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)))
+                                    .positive("知道了", null)
+                                    .show();
+                        }
                     }else{
                         message("权限配置结果",report);
                     }

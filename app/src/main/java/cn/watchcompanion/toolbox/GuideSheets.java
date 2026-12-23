@@ -43,7 +43,10 @@ final class GuideSheets {
         page.addView(guide);
         u.linkRow(guide, R.drawable.ic_watch, "首次配对手表", "连接手表，处理“无法设置您的手表”", this::pairingSheet);
         u.insetRule(guide, DesignTokens.SPACE_4);
-        u.linkRow(guide, R.drawable.ic_shield, "四个组件的后台保活", "一键保活、HyperOS 省电策略与冻结状态检测", this::backgroundSheet);
+        String keepAliveDesc = EditionCapabilities.isRootKeepAliveSupported()
+                ? "一键保活、HyperOS 省电策略与冻结状态检测"
+                : "免 Root 一键通用保活与电池优化状态检测";
+        u.linkRow(guide, R.drawable.ic_shield, "四个组件的后台保活", keepAliveDesc, this::backgroundSheet);
         u.insetRule(guide, DesignTokens.SPACE_4);
         u.linkRow(guide, R.drawable.ic_heart, "检查同步状态", "核对手表电量、健康数据和账号同步", this::syncSheet);
     }
@@ -88,12 +91,12 @@ final class GuideSheets {
 
     private void drawKeepAliveAutomationCard(UiOverlays.BottomSheet sheet) {
         CompanionUi u = host.ui();
-        boolean xiaomi = host.isXiaomiOrHyperOs();
+        boolean xiaomiRoot = EditionCapabilities.isRootKeepAliveSupported() && host.isXiaomiOrHyperOs();
         LinearLayout card = u.controls.card(u.subtle, u.border, DesignTokens.SPACE_4, DesignTokens.SPACE_4);
         sheet.body.addView(card, CompanionUi.MATCH, CompanionUi.WRAP);
         card.addView(u.type(u.tr("一键保活与实时状态"), 16, u.ink, 650));
         u.gap(card, DesignTokens.SPACE_1);
-        String intro = xiaomi
+        String intro = xiaomiRoot
                 ? "支持免 Root 通过 Shizuku 一键配置通用保活，或通过 Root 备份并设置 HyperOS 省电策略为「无限制」与检测进程冻结状态。"
                 : "支持免 Root 通过 Shizuku 一键加入电池白名单、允许后台运行并设为活跃分组。";
         card.addView(u.type(intro, 13, u.muted, 400));
@@ -145,7 +148,7 @@ final class GuideSheets {
             sheet.dialog.dismiss();
             host.runShizukuKeepAlive();
         }), CompanionUi.MATCH, CompanionUi.WRAP);
-        if (xiaomi) {
+        if (xiaomiRoot) {
             u.gap(card, DesignTokens.SPACE_2);
             card.addView(u.button(u.tr("HyperOS Root 一键设「无限制」"), R.drawable.ic_sliders, false, () -> {
                 sheet.dialog.dismiss();

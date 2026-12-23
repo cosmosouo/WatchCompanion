@@ -16,18 +16,15 @@ import android.os.IInterface;
 import android.os.Process;
 import com.rosan.dhizuku.api.Dhizuku;
 import com.rosan.dhizuku.api.DhizukuRequestPermissionListener;
-import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -98,15 +95,30 @@ final class InstallerEngine {
 
     private InstallerEngine() {}
 
+    static List<Mode> availableModes() {
+        List<Mode> list = new ArrayList<>();
+        for (Mode mode : Mode.values()) {
+            if (mode == Mode.ROOT && !EditionCapabilities.isRootInstallerSupported()) continue;
+            list.add(mode);
+        }
+        return list;
+    }
+
     static Mode savedMode(Context context) {
         SharedPreferences prefs = context.getSharedPreferences("watch", Context.MODE_PRIVATE);
-        return Mode.fromKey(prefs.getString(PREF_MODE, Mode.STANDARD.key));
+        Mode mode = Mode.fromKey(prefs.getString(PREF_MODE, Mode.STANDARD.key));
+        if (mode == Mode.ROOT && !EditionCapabilities.isRootInstallerSupported()) {
+            return Mode.STANDARD;
+        }
+        return mode;
     }
 
     static void saveMode(Context context, Mode mode) {
+        Mode effective = (mode == null || (mode == Mode.ROOT && !EditionCapabilities.isRootInstallerSupported()))
+                ? Mode.STANDARD : mode;
         context.getSharedPreferences("watch", Context.MODE_PRIVATE)
                 .edit()
-                .putString(PREF_MODE, (mode == null ? Mode.STANDARD : mode).key)
+                .putString(PREF_MODE, effective.key)
                 .apply();
     }
 
@@ -141,7 +153,9 @@ final class InstallerEngine {
                     return "未安装";
                 }
             case ROOT:
-                return isRootAvailable() ? "已检测到 su" : "未检测到 su";
+                return EditionCapabilities.isRootInstallerSupported()
+                        ? (isRootAvailable() ? "已检测到 su" : "未检测到 su")
+                        : "仅 Root 版支持";
             case THIRD_PARTY:
                 String selected = savedThirdPartyPackage(context);
                 return selected.isEmpty() ? "未选择安装器" : selected;
@@ -151,11 +165,7 @@ final class InstallerEngine {
     }
 
     static boolean isRootAvailable() {
-        String[] paths = {"/system/bin/su", "/system/xbin/su", "/sbin/su", "/su/bin/su", "/vendor/bin/su", "/data/adb/ksu/bin/su", "/data/adb/ap/bin/su"};
-        for (String path : paths) {
-            if (new File(path).canExecute()) return true;
-        }
-        return false;
+        return EditionCapabilities.isRootAvailable();
     }
 
     static List<Candidate> discoverThirdPartyInstallers(Context context) {
@@ -356,77 +366,7 @@ final class InstallerEngine {
     }
 
     static void installWithRoot(List<File> apks, boolean allowDowngrade) throws Exception {
-        long totalSize = 0L;
-        for (File apk : apks) totalSize += apk.length();
-        String createCmd = "pm install-create -r" + (allowDowngrade ? " -d" : "") + " -S " + totalSize;
-        String createOut = runSuCommand(createCmd);
-        int start = createOut.indexOf('[');
-        int end = createOut.indexOf(']', start + 1);
-        if (start < 0 || end <= start) {
-            throw new IOException("Root 创建安装会话失败：" + createOut.trim());
-        }
-        String sessionId = createOut.substring(start + 1, end).trim();
-        boolean committed = false;
-        try {
-            for (int i = 0; i < apks.size(); i++) {
-                File apk = apks.get(i);
-                String safeName = "part_" + i + ".apk";
-                streamToSu("pm install-write -S " + apk.length() + " " + sessionId + " " + safeName + " -", apk);
-            }
-            String commitOut = runSuCommand("pm install-commit " + sessionId);
-            if (!commitOut.contains("Success")) {
-                throw new IOException("Root 安装失败：" + commitOut.trim());
-            }
-            committed = true;
-        } finally {
-            if (!committed) {
-                try { runSuCommand("pm install-abandon " + sessionId); } catch (Exception ignored) {}
-            }
-        }
-    }
-
-    private static String runSuCommand(String command) throws IOException, InterruptedException {
-        java.lang.Process proc = new ProcessBuilder("su", "-c", command).redirectErrorStream(true).start();
-        StringBuilder out = new StringBuilder();
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (out.length() > 0) out.append('\n');
-                out.append(line);
-            }
-        }
-        if (!proc.waitFor(60, TimeUnit.SECONDS)) {
-            proc.destroyForcibly();
-            throw new IOException("Root 命令执行超时");
-        }
-        if (proc.exitValue() != 0 && out.length() == 0) {
-            throw new IOException("Root 权限被拒绝或 su 执行失败");
-        }
-        return out.toString();
-    }
-
-    private static void streamToSu(String command, File apk) throws IOException, InterruptedException {
-        java.lang.Process proc = new ProcessBuilder("su", "-c", command).redirectErrorStream(true).start();
-        byte[] buf = new byte[65536];
-        try (InputStream in = new FileInputStream(apk); OutputStream out = proc.getOutputStream()) {
-            int n;
-            while ((n = in.read(buf)) != -1) {
-                if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("已中止安装");
-                out.write(buf, 0, n);
-            }
-            out.flush();
-        }
-        StringBuilder result = new StringBuilder();
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (result.length() > 0) result.append('\n');
-                result.append(line);
-            }
-        }
-        if (!proc.waitFor(90, TimeUnit.SECONDS) || proc.exitValue() != 0) {
-            throw new IOException("Root 写入安装包失败：" + result.toString().trim());
-        }
+        EditionCapabilities.installWithRoot(apks, allowDowngrade);
     }
 
     private static void installWithPackageInstaller(Context context, PackageInstaller installer, List<File> apks,

@@ -33,7 +33,7 @@ final class StoreListing {
         } catch (IllegalArgumentException e) { return false; }
     }
     static Catalog.Release parse(String id, String html) throws IOException {
-        String canonical = "", og = "", title = "";
+        String canonical = "", og = "", title = "", iconUrl = "";
         Matcher tags = TAG.matcher(html);
         while (tags.find()) {
             String tag = tags.group();
@@ -47,6 +47,7 @@ final class StoreListing {
                 if (!matches(og, id)) throw new IOException("三星详情页包名不匹配");
             }
             if ("og:title".equalsIgnoreCase(property)) title = attribute(tag, "content");
+            if ("og:image".equalsIgnoreCase(property) && iconUrl.isEmpty()) iconUrl = attribute(tag, "content");
         }
         if (title.isEmpty() || (canonical.isEmpty() && og.isEmpty())) throw new IOException("三星未返回此包名的公开详情");
         String publishedVersion = "";
@@ -60,15 +61,16 @@ final class StoreListing {
                 if (!url.isEmpty() && !matches(url, id)) continue;
                 String version = version(schema.opt("softwareVersion"));
                 if (!version.isEmpty()) publishedVersion = version;
+                if (iconUrl.isEmpty()) iconUrl = schema.optString("image", "");
                 String address = schema.optString("downloadUrl", "");
                 if (!address.isEmpty() && !url.isEmpty()) {
                     URI file = URI.create(address); String host = file.getHost();
                     if (host != null && (host.endsWith(".samsung.cn") || host.endsWith(".samsungapps.com") || host.endsWith(".galaxyappstore.com"))
-                            && file.getPath().toLowerCase(Locale.ROOT).endsWith(".apk")) return new Catalog.Release(version, Catalog.https(address).toString(), "", -1, -1);
+                            && file.getPath().toLowerCase(Locale.ROOT).endsWith(".apk")) return new Catalog.Release(version, Catalog.https(address).toString(), "", -1, -1).withIconUrl(iconUrl);
                 }
             } catch (JSONException | IllegalArgumentException ignored) { /* HTML may include unrelated structured data. */ }
         }
-        return Catalog.Release.listing(publishedVersion, -1);
+        return Catalog.Release.listing(publishedVersion, -1).withIconUrl(iconUrl);
     }
     private static String version(Object value) {
         if (!(value instanceof String)) return "";

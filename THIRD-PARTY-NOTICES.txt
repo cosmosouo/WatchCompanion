@@ -45,3 +45,14 @@ Distributed under the Apache License 2.0. See META-INF/licenses/Apache-2.0.txt i
 
 Protocol & feature references adapted with permission from BeiChen-CN/Trove:
 https://github.com/BeiChen-CN/Trove
+
+LSPosed watch sync, HyperOS integration, and Samsung Health modules adapted with permission from EricFL1998/WatchSync (Root edition only):
+https://github.com/EricFL1998/WatchSync
+
+Upstream MIT notices retained in Root edition:
+- sh-bridge (META-INF/licenses/sh-bridge.txt)
+- shealth-tweak (META-INF/licenses/shealth-tweak.txt)
+
+libxposed API & Service 102.0.0 (Root edition only):
+https://github.com/libxposed/api
+Distributed under the Apache License 2.0.

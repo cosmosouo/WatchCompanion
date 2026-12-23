@@ -161,7 +161,9 @@ final class SettingsSheet {
                 gInstall,
                 u.tr("安装器设置"),
                 u.tr(installerMode.labelZh) + " · " + InstallerEngine.modeStatus(u.activity, installerMode),
-                "安装器 packageinstaller shizuku dhizuku root 静默 第三方 交接 installer silent",
+                EditionCapabilities.isRootInstallerSupported()
+                        ? "安装器 packageinstaller shizuku dhizuku root 静默 第三方 交接 installer silent"
+                        : "安装器 packageinstaller shizuku dhizuku 静默 第三方 交接 installer silent",
                 R.drawable.ic_shield,
                 () -> { sheet.dialog.dismiss(); host.openInstallerSheet(); }
         ));

@@ -55,8 +55,15 @@ public final class I18n {
     static {
         // Format: {zh-TW, zh-HK, en} keyed by exact zh-CN string
         put("星表互联", "星錶互聯", "星錶互聯", "Watch Companion");
+        put("星表互联 Root", "星錶互聯 Root", "星錶互聯 Root", "Watch Companion Root");
         put("应用更新", "應用程式更新", "應用程式更新", "Updates");
+        put("系统联动", "系統聯動", "系統聯動", "Sync");
+        put("健康生态", "健康生態", "健康生態", "Health");
         put("权限设置", "權限設定", "權限設定", "Permissions");
+        put("LSPosed 模块状态", "LSPosed 模組狀態", "LSPosed 模組狀態", "LSPosed Module Status");
+        put("Root 一键配对准备", "Root 一鍵配對準備", "Root 一鍵配對準備", "Root Pairing Setup");
+        put("手表地区配对修复", "手錶地區配對修復", "手錶地區配對修復", "Watch Region Fix");
+        put("诊断日志", "診斷日誌", "診斷日誌", "Diagnostic Log");
         put("设置", "設定", "設定", "Settings");
         put("外观", "外觀", "外觀", "Appearance");
         put("外观设置", "外觀設定", "外觀設定", "Theme Settings");

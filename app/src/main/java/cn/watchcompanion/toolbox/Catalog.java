@@ -96,22 +96,29 @@ final class Catalog {
         final Map<String, String> headers;
         final PlayFiles playFiles;
         final Store store;
+        final String iconUrl;
         private final PackageRequest request;
         private final String storePackage;
         Release(String name, String url, String hash, long size, long code) {
-            this(name, url, hash, size, code, false, false, "", Collections.emptyMap(), null, "", null, null);
+            this(name, url, hash, size, code, false, false, "", Collections.emptyMap(), null, "", null, null, "");
         }
         private Release(String name, String url, String hash, long size, long code, boolean listingOnly,
                         boolean allowDowngrade, String customSourceLabel, Map<String, String> headers,
-                        PackageRequest request, String storePackage, PlayFiles playFiles, Store store) {
+                        PackageRequest request, String storePackage, PlayFiles playFiles, Store store, String iconUrl) {
             this.name=name; this.url=url; this.hash=hash; this.size=size; this.code=code;
             this.listingOnly=listingOnly; this.allowDowngrade=allowDowngrade;
             this.customSourceLabel=customSourceLabel == null ? "" : customSourceLabel;
             this.headers=headers == null ? Collections.emptyMap() : headers;
             this.request=request; this.storePackage=storePackage; this.playFiles=playFiles; this.store=store;
+            this.iconUrl = iconUrl == null ? "" : iconUrl;
         }
         private Release forStorePackage(String id, Store origin) {
-            return new Release(name, url, hash, size, code, listingOnly, allowDowngrade, customSourceLabel, headers, request, id, playFiles, origin);
+            return new Release(name, url, hash, size, code, listingOnly, allowDowngrade, customSourceLabel, headers, request, id, playFiles, origin, iconUrl);
+        }
+        Release withIconUrl(String icon) {
+            String normalized = AppIcons.normalizeHttpsUrl(icon);
+            if (normalized.isEmpty()) return this;
+            return new Release(name, url, hash, size, code, listingOnly, allowDowngrade, customSourceLabel, headers, request, storePackage, playFiles, store, normalized);
         }
         // A mirror cannot establish a first-install signing identity for a package.
         boolean storeFileFor(String id) { return !listingOnly && Store.PRIMARY.contains(store) && storePackage.equals(id); }
@@ -122,12 +129,12 @@ final class Catalog {
         static Release historical(String id, String name, long code, long size, String url, String hash,
                                   String sourceLabel, Map<String, String> headers) {
             return new Release(name == null ? "" : name, url, hash == null ? "" : hash, size, code,
-                    false, true, sourceLabel, headers, null, id, null, null);
+                    false, true, sourceLabel, headers, null, id, null, null, "");
         }
         static Release historicalLazy(String id, String name, long code, long size,
                                       String sourceLabel, PackageRequest request) {
             return new Release(name == null ? "" : name, "", "", size, code,
-                    false, true, sourceLabel, Collections.emptyMap(), request, id, null, null);
+                    false, true, sourceLabel, Collections.emptyMap(), request, id, null, null, "");
         }
         boolean mirrorFile() { return store == Store.APTOIDE || store == Store.APKMIRROR; }
         HttpsURLConnection openFile() throws IOException {
@@ -140,13 +147,13 @@ final class Catalog {
             return openRange(url, mirrorFile() ? store : null, rangeStart, headers);
         }
         static Release listing(String name, long code) {
-            return new Release(name, "", "", -1, code, true, false, "", Collections.emptyMap(), null, "", null, null);
+            return new Release(name, "", "", -1, code, true, false, "", Collections.emptyMap(), null, "", null, null, "");
         }
         static Release play(String name, long code, PlayFiles parts) {
-            return new Release(name, "", "", parts.size, code, false, false, "", Collections.emptyMap(), null, "", parts, null);
+            return new Release(name, "", "", parts.size, code, false, false, "", Collections.emptyMap(), null, "", parts, null, "");
         }
         static Release onDownload(String name, long code, long size, PackageRequest request) {
-            return new Release(name, "", "", size, code, false, false, "", Collections.emptyMap(), request, "", null, null);
+            return new Release(name, "", "", size, code, false, false, "", Collections.emptyMap(), request, "", null, null, "");
         }
         Release download() throws Exception {
             if (listingOnly) throw new IOException("当前来源仅提供版本信息，可在助手内切换来源查找安装包");
@@ -157,9 +164,10 @@ final class Catalog {
             if (allowDowngrade && !file.allowDowngrade) {
                 return new Release(file.name, file.url, file.hash, file.size, file.code, false, true,
                         customSourceLabel.isEmpty() ? file.customSourceLabel : customSourceLabel,
-                        file.headers, null, storePackage, file.playFiles, store);
+                        file.headers, null, storePackage, file.playFiles, store, iconUrl.isEmpty() ? file.iconUrl : iconUrl);
             }
-            return storePackage.isEmpty() ? file : file.forStorePackage(storePackage, store);
+            Release resolved = storePackage.isEmpty() ? file : file.forStorePackage(storePackage, store);
+            return resolved.iconUrl.isEmpty() && !iconUrl.isEmpty() ? resolved.withIconUrl(iconUrl) : resolved;
         }
     }
     static Release parseStore(String html, String id) throws Exception {
@@ -178,7 +186,10 @@ final class Catalog {
                 String digest=item.optString("md_5").toUpperCase(Locale.ROOT);
                 String version=item.optString("version_name");
                 if(!digest.matches("[A-F0-9]{32}") || version.isEmpty()) continue;
-                return new Release(version,"https://imtt.dd.qq.com/16891/apk/"+digest+".apk",digest,item.optLong("apk_size",-1),item.optLong("version_code",-1));
+                String iconUrl = item.optString("icon_url", "");
+                if (iconUrl.isEmpty()) iconUrl = item.optString("icon", "");
+                return new Release(version,"https://imtt.dd.qq.com/16891/apk/"+digest+".apk",digest,item.optLong("apk_size",-1),item.optLong("version_code",-1))
+                        .withIconUrl(iconUrl);
             }
         }
         throw new IOException("此来源未列出该应用的安装包");

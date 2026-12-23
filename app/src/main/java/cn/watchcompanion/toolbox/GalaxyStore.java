@@ -226,8 +226,9 @@ final class GalaxyStore {
                 boolean partner = "1".equals(value(row, "linkProductYn"));
                 String lastApi = value(row, "usedApi", "lastInterfaceName");
                 long size = number(row, "realContentSize", "realContentsSize", "contentsSize");
+                String iconUrl = value(row, "productImgUrl", "iconImgUrl", "contentImgUrl", "edgeImgUrl", "imgUrl");
                 results.put(guid, Catalog.Release.onDownload(remoteName, remoteCode, size, () ->
-                        download(guid, product, partner, lastApi, localCode, remoteName, remoteCode)));
+                        download(guid, product, partner, lastApi, localCode, remoteName, remoteCode)).withIconUrl(iconUrl));
             }
         }
         return results;
@@ -279,11 +280,12 @@ final class GalaxyStore {
         if (name.isEmpty() && code <= 0) throw new IOException("三星未返回该应用的版本");
         String price = value(metadata, "sellingPrice", "price");
         boolean partner = "1".equals(value(metadata, "linkProductYn"));
+        String iconUrl = value(metadata, "productImgUrl", "iconImgUrl", "contentImgUrl", "edgeImgUrl", "imgUrl");
         if (!installable(main) || (partner && region != Region.CHINA) || ((partner || installedCode <= 0) && !freeProduct(price))) {
-            return Catalog.Release.listing(name, code);
+            return Catalog.Release.listing(name, code).withIconUrl(iconUrl);
         }
         return Catalog.Release.onDownload(name, code, number(metadata, "realContentSize", "realContentsSize", "contentsSize"), () ->
-                download(id, product, partner, value(metadata, "usedApi", "lastInterfaceName"), installedCode, name, code));
+                download(id, product, partner, value(metadata, "usedApi", "lastInterfaceName"), installedCode, name, code)).withIconUrl(iconUrl);
     }
     private Map<String,String> searchByKeyword(String id, String keyword) throws IOException {
         Map<String,String> search = fields("keyword", keyword, "startNum", "1", "endNum", "20", "alignOrder", "bestMatch",

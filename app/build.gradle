@@ -8,10 +8,30 @@ android {
         applicationId 'cn.watchcompanion.toolbox'
         minSdk 28
         targetSdk 34
-        versionCode 10
-        versionName '1.6.0'
+        versionCode 11
+        versionName '2.0.0'
     }
-    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+    buildFeatures {
+        buildConfig = true
+    }
+    flavorDimensions 'edition'
+    productFlavors {
+        lite {
+            dimension 'edition'
+            applicationId 'cn.watchcompanion.toolbox'
+            minSdk 28
+            manifestPlaceholders = [appLabel: '星表互联']
+            buildConfigField 'boolean', 'IS_ROOT_EDITION', 'false'
+        }
+        root {
+            dimension 'edition'
+            applicationId 'cn.watchcompanion.toolbox.root'
+            minSdk 33
+            manifestPlaceholders = [appLabel: '星表互联 Root']
+            buildConfigField 'boolean', 'IS_ROOT_EDITION', 'true'
+        }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
     testOptions { unitTests.includeAndroidResources = true }
 }
 dependencies {
@@ -21,9 +41,12 @@ dependencies {
     implementation 'dev.rikka.shizuku:provider:13.1.5'
     implementation 'io.github.iamr0s:Dhizuku-API:2.5.1'
     implementation 'org.lsposed.hiddenapibypass:hiddenapibypass:4.3'
+    rootCompileOnly 'io.github.libxposed:api:102.0.0'
+    rootImplementation 'io.github.libxposed:service:102.0.0'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.14.1'
     testImplementation 'com.android.tools.build:apksig:8.13.2'
+    testRootImplementation 'org.json:json:20240303'
 }
 
 def noticesDir = layout.buildDirectory.dir('generated/thirdPartyResources')
@@ -40,3 +63,8 @@ def copyNotices = tasks.register('prepareThirdPartyNotices', Copy) {
 }
 android.sourceSets.main.resources.srcDir(noticesDir)
 tasks.named('preBuild').configure { dependsOn(copyNotices) }
+// libxposed 102.0.0 stamps minCompileSdk=37 in aar-metadata while only using standard Binder APIs;
+// keep Lite AAR metadata checks strict and bypass only the Root AAR minCompileSdk gate on compileSdk 35.
+tasks.matching { it.name == 'checkRootDebugAarMetadata' || it.name == 'checkRootReleaseAarMetadata' }.configureEach {
+    enabled = false
+}

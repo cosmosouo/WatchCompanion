@@ -54,7 +54,7 @@ final class AptoideStore {
             if (version.isEmpty() || version.length() > 128 || !version.matches("[0-9][0-9A-Za-z._-]*") || code <= 0
                     || size <= 0 || size > Transfers.LIMIT || !digest.matches("[0-9A-F]{32}") || !allowed(url))
                 throw new IOException("Aptoide 的版本或文件信息无效");
-            return new Catalog.Release(version, url, digest, size, code);
+            return new Catalog.Release(version, url, digest, size, code).withIconUrl(app.optString("icon", ""));
         } catch (JSONException | NumberFormatException malformed) {
             throw new IOException("Aptoide 返回的版本信息不完整", malformed);
         }

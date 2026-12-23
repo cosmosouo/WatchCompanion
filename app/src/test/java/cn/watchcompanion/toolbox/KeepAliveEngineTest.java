@@ -187,9 +187,16 @@ public class KeepAliveEngineTest {
             View sheetView = sheet.getWindow().getDecorView();
             assertNotNull(findText(sheetView, "一键保活与实时状态"));
             assertNotNull(findText(sheetView, "Shizuku 一键通用保活"));
-            assertNotNull(findText(sheetView, "HyperOS Root 一键设「无限制」"));
-            assertNotNull(findText(sheetView, "刷新状态（Root 冻结检测）"));
-            assertNotNull(findText(sheetView, "恢复原省电策略"));
+            if (BuildConfig.IS_ROOT_EDITION) {
+                assertNotNull(findText(sheetView, "HyperOS Root 一键设「无限制」"));
+                assertNotNull(findText(sheetView, "刷新状态（Root 冻结检测）"));
+                assertNotNull(findText(sheetView, "恢复原省电策略"));
+            } else {
+                assertNull(findText(sheetView, "HyperOS Root 一键设「无限制」"));
+                assertNull(findText(sheetView, "刷新状态（Root 冻结检测）"));
+                assertNull(findText(sheetView, "恢复原省电策略"));
+                assertNotNull(findText(sheetView, "刷新电池白名单状态"));
+            }
             assertNotNull(findText(sheetView, "三星智能穿戴"));
             sheet.dismiss();
         } finally {

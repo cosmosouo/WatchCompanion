@@ -7,16 +7,12 @@ import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.PowerManager;
 import android.os.Process;
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -89,28 +85,6 @@ final class KeepAliveEngine {
             return freezeState.labelZh;
         }
     }
-
-    static final CommandRunner SU_RUNNER = command -> {
-        java.lang.Process proc = new ProcessBuilder("su", "-c", command).redirectErrorStream(true).start();
-        StringBuilder out = new StringBuilder();
-        try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (out.length() > 0) out.append('\n');
-                out.append(line);
-            }
-        }
-        try {
-            if (!proc.waitFor(15, TimeUnit.SECONDS)) {
-                proc.destroyForcibly();
-                throw new IOException("Root 命令执行超时");
-            }
-            return new CommandResult(proc.exitValue(), out.toString().trim());
-        } finally {
-            proc.destroyForcibly();
-        }
-    };
 
     private KeepAliveEngine() {}
 
@@ -231,7 +205,10 @@ final class KeepAliveEngine {
     }
 
     static List<PackageStatus> inspectStatus(Context context, Apps apps, boolean queryRoot) throws Exception {
-        return inspectStatus(context, apps, queryRoot, SU_RUNNER, currentUserId(), isXiaomiOrHyperOs(context));
+        if (queryRoot && EditionCapabilities.isRootKeepAliveSupported()) {
+            return EditionCapabilities.inspectRootStatus(context, apps);
+        }
+        return inspectStatus(context, apps, false, null, currentUserId(), false);
     }
 
     static List<PackageStatus> inspectStatus(Context context, Apps apps, boolean queryRoot,
@@ -262,8 +239,7 @@ final class KeepAliveEngine {
     }
 
     static String applyHyperOsRootNoRestrict(Context context, Apps apps) throws Exception {
-        SharedPreferences prefs = context.getSharedPreferences("watch", Context.MODE_PRIVATE);
-        return applyHyperOsRootNoRestrict(apps, SU_RUNNER, prefs, currentUserId());
+        return EditionCapabilities.applyHyperOsRootNoRestrict(context, apps);
     }
 
     static String applyHyperOsRootNoRestrict(Apps apps, CommandRunner runner,
@@ -307,8 +283,7 @@ final class KeepAliveEngine {
     }
 
     static String restoreHyperOsBackups(Context context, Apps apps) throws Exception {
-        SharedPreferences prefs = context.getSharedPreferences("watch", Context.MODE_PRIVATE);
-        return restoreHyperOsBackups(apps, SU_RUNNER, prefs, currentUserId());
+        return EditionCapabilities.restoreHyperOsBackups(context, apps);
     }
 
     static String restoreHyperOsBackups(Apps apps, CommandRunner runner,
