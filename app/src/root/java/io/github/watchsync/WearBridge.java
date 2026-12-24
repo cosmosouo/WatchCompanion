@@ -758,15 +758,8 @@ final class WearBridge {
     Set<String> capabilityNodes(String name) throws Exception {
         Object capability = wire.capability(1, name);
         if (capability == null) return Set.of();
-        Object peers = null;
-        for (String accessor : new String[]{"r", "getNodes"}) {
-            try {
-                peers = Reflect.invoke(capability, accessor, NONE);
-                if (peers instanceof Set<?>) break;
-            } catch (ReflectiveOperationException ignored) {
-            }
-        }
-        if (!(peers instanceof Set<?> set)) {
+        Set<?> set = readCapabilityNodes(capability);
+        if (set == null) {
             return capabilityFallback(name);
         }
         Set<String> ids = new HashSet<>();
@@ -777,10 +770,52 @@ final class WearBridge {
         return ids.isEmpty() ? capabilityFallback(name) : ids;
     }
 
+    static Set<?> readCapabilityNodes(Object capability) {
+        if (capability == null) return null;
+        for (String accessor : new String[]{"getNodes", "r", "j"}) {
+            try {
+                Object peers = Reflect.invoke(capability, accessor, NONE);
+                if (peers instanceof Set<?> set) return set;
+            } catch (ReflectiveOperationException ignored) {
+            }
+        }
+        Set<?> discovered = findZeroArgSetAccessor(capability, capability.getClass());
+        if (discovered != null) return discovered;
+        for (Class<?> iface : capability.getClass().getInterfaces()) {
+            discovered = findZeroArgSetAccessor(capability, iface);
+            if (discovered != null) return discovered;
+        }
+        return null;
+    }
+
+    private static Set<?> findZeroArgSetAccessor(Object target, Class<?> type) {
+        for (Class<?> current = type; current != null && current != Object.class; current = current.getSuperclass()) {
+            for (Method method : current.getDeclaredMethods()) {
+                if (method.getParameterCount() == 0
+                        && !java.lang.reflect.Modifier.isStatic(method.getModifiers())
+                        && Set.class.isAssignableFrom(method.getReturnType())) {
+                    try {
+                        method.setAccessible(true);
+                        Object peers = method.invoke(target);
+                        if (peers instanceof Set<?> set) return set;
+                    } catch (ReflectiveOperationException | RuntimeException ignored) {
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    static boolean shouldFallbackCapability(String name) {
+        return ALARM_CAPABILITY.equals(name)
+            || TIMER_CAPABILITY.equals(name)
+            || CameraProbe.WATCH_CAPABILITY.equals(name);
+    }
+
     // The 2.2.15 plugin moved CapabilityInfo's node accessor; when it cannot be read, trust the
-    // connected watch for the alarm and timer capabilities instead of silently dropping alerts.
+    // connected watch for known stock capabilities instead of silently dropping watch commands.
     private Set<String> capabilityFallback(String name) throws Exception {
-        if (!ALARM_CAPABILITY.equals(name) && !TIMER_CAPABILITY.equals(name)) return Set.of();
+        if (!shouldFallbackCapability(name)) return Set.of();
         Set<String> connected = nodes();
         if (!connected.isEmpty()) Log.i("WatchSync", "capability " + name + " unavailable, assuming connected watch");
         return connected;

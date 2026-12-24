@@ -23,6 +23,21 @@ final class CameraPreviewWire {
             .putInt(key ? 1 : 0).putLong(timestampUs).putInt(sequence).putInt((int) crc.getValue()).array();
     }
 
+    static byte[] framePacket(byte[] bytes, boolean key, long timestampUs, int sequence) {
+        CRC32 crc = new CRC32();
+        crc.update(bytes);
+        byte[] packet = new byte[28 + bytes.length];
+        ByteBuffer.wrap(packet, 0, 28)
+            .putInt(0x56494444)
+            .putInt(bytes.length)
+            .putInt(key ? 1 : 0)
+            .putLong(timestampUs)
+            .putInt(sequence)
+            .putInt((int) crc.getValue());
+        System.arraycopy(bytes, 0, packet, 28, bytes.length);
+        return packet;
+    }
+
     static String readControl(DataInputStream input) throws IOException {
         byte[] marker = new byte[4];
         input.readFully(marker);

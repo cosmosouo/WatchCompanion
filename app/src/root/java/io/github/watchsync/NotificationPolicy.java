@@ -1,7 +1,9 @@
 package io.github.watchsync;
 
 import android.app.Notification;
+import android.content.Context;
 import android.content.SharedPreferences;
+import android.provider.Settings;
 import android.service.notification.StatusBarNotification;
 
 final class NotificationPolicy {
@@ -40,6 +42,26 @@ final class NotificationPolicy {
     }
 
     private NotificationPolicy() { }
+
+    static boolean hasNotificationListenerAccess(Context context) {
+        if (context == null) return false;
+        String enabled = Settings.Secure.getString(context.getContentResolver(), "enabled_notification_listeners");
+        return hasNotificationListenerAccess(context.getPackageName(), enabled);
+    }
+
+    static boolean hasNotificationListenerAccess(String packageName, String enabledListeners) {
+        if (packageName == null || packageName.isEmpty()
+                || enabledListeners == null || enabledListeners.isEmpty()) return false;
+        for (String entry : enabledListeners.split(":")) {
+            String trimmed = entry.trim();
+            int slash = trimmed.indexOf('/');
+            if (slash > 0 && slash + 1 < trimmed.length()
+                    && packageName.equals(trimmed.substring(0, slash))) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     static ClockAlert clockAlert(StatusBarNotification notification) {
         if (notification == null || !Config.CLOCK.equals(notification.getPackageName())

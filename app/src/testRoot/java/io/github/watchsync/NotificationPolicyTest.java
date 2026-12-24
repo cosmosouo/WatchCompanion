@@ -128,6 +128,18 @@ public class NotificationPolicyTest {
         assertTrue(NotificationPolicy.allows(Config.NOTES_APP, null, paused));
     }
 
+    @Test public void detectsGrantedNotificationListenerForWatchPluginPackage() {
+        String listeners = "com.xiaomi.barrage/com.xiaomi.barrage.service.NotificationMonitorService:"
+            + "com.samsung.wearable.watch7plugin/"
+            + "com.google.android.libraries.wear.companion.notification.service.CompanionNotificationListenerService";
+        assertTrue(NotificationPolicy.hasNotificationListenerAccess("com.samsung.wearable.watch7plugin", listeners));
+        assertTrue(NotificationPolicy.hasNotificationListenerAccess(
+            "com.samsung.wearable.watch7plugin", "com.samsung.wearable.watch7plugin/.ShortListener"));
+        assertFalse(NotificationPolicy.hasNotificationListenerAccess("com.samsung.wearable.watch6plugin", listeners));
+        assertFalse(NotificationPolicy.hasNotificationListenerAccess("com.samsung.wearable.watch7plugin", ""));
+        assertFalse(NotificationPolicy.hasNotificationListenerAccess("com.samsung.wearable.watch7plugin", null));
+    }
+
     private static SharedPreferences fakePrefs(Map<String, Boolean> values) {
         return (SharedPreferences) Proxy.newProxyInstance(
             SharedPreferences.class.getClassLoader(),

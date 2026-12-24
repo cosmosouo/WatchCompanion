@@ -351,10 +351,16 @@ final class StockWatchCamera {
         if ("notify-app-version".equals(command)) {
             return elapsedMs > 3_000L;
         }
-        if ("request-camera-start".equals(command) || "notify-camera-controller-app-launched".equals(command)) {
+        if (shouldStartPreviewOnCommand(command)) {
             return !"streaming".equals(phase) && elapsedMs > 2_500L;
         }
         return false;
+    }
+
+    static boolean shouldStartPreviewOnCommand(String command) {
+        return "request-camera-start".equals(command)
+            || "notify-camera-controller-app-launched".equals(command)
+            || "notify-camera-controller-app-resumed".equals(command);
     }
 
     static boolean shouldCloseRecentlyEndedSession(String source, String lastNode,
@@ -396,7 +402,15 @@ final class StockWatchCamera {
                 }
                 case "request-current-states" -> { if ("streaming".equals(phase)) publishCurrentState(); return; }
                 case "notify-camera-controller-app-paused" -> { paused = true; return; }
-                case "notify-camera-controller-app-resumed" -> { paused = false; return; }
+                case "notify-camera-controller-app-resumed" -> {
+                    paused = false;
+                    if (shouldRestartStaleSession(command, phase, elapsed)) {
+                        stop(false);
+                    } else {
+                        if ("streaming".equals(phase)) publishCurrentState();
+                        return;
+                    }
+                }
                 case "request-camera-terminate", "notify-camera-controller-app-terminated" -> {
                     stop(false, true);
                     return;
@@ -418,7 +432,14 @@ final class StockWatchCamera {
             requestCameraClose(targetSession);
             return;
         }
-        if (!wear.nodes().contains(source) || !wear.capabilityNodes(CameraProbe.WATCH_CAPABILITY).contains(source)) return;
+        if (!wear.nodes().contains(source)) {
+            DiagnosticLog.camera("command_dropped", "unknown watch node for " + command);
+            return;
+        }
+        if (!wear.capabilityNodes(CameraProbe.WATCH_CAPABILITY).contains(source)) {
+            DiagnosticLog.camera("command_dropped", "missing camera capability for " + command);
+            return;
+        }
         long now = SystemClock.elapsedRealtime();
         if (!source.equals(offeredBy) || now - offeredAt > 12_000) {
             offeredBy = source;
@@ -430,16 +451,21 @@ final class StockWatchCamera {
         }
         switch (command) {
             case "notify-camera-controller-mirroring-type" -> {
-                btRequested = "bt".equals(new JSONObject(value).optString("mirroringType"));
+                String mirroringType = new JSONObject(value).optString("mirroringType");
+                btRequested = "bt".equals(mirroringType);
                 if (btRequested) btCapableNodes.add(source);
+                else DiagnosticLog.camera("mirroring_type", "unsupported mirroringType=" + mirroringType);
             }
-            case "notify-camera-controller-app-launched", "request-camera-start" -> openRequested = true;
+            case "notify-camera-controller-app-launched", "request-camera-start",
+                    "notify-camera-controller-app-resumed" -> openRequested = true;
             case "request-wfd-on" -> { reportStartUnavailable(source, "failed"); return; }
             default -> { return; }
         }
         if (btRequested && openRequested && (session == 0 || !source.equals(node))) {
             openRequested = false;
             start(source, issued);
+        } else if (openRequested && !btRequested) {
+            DiagnosticLog.camera("start_deferred", "waiting for bt mirroringType on " + command);
         }
     }
 

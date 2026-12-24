@@ -244,6 +244,7 @@ public final class WatchModule extends XposedModule {
         }
         if (WatchPlugins.isManager(pkg) && Config.trustedForSync(info, pkg)) {
             ShmCompat.installPlugin(this, loader, prefs);
+            installAllowNotificationGuard(app, loader);
             if (wear == null) {
                 wear = new WearBridge(app, loader, prefs);
                 installWatch(loader, prefs, app);
@@ -406,6 +407,20 @@ public final class WatchModule extends XposedModule {
                         return res;
                     });
             });
+            safely("guard non-Samsung DisplayDeviceListReceiver", () -> {
+                Class<?> receiver = Reflect.type(loader,
+                    "com.samsung.android.companionapps.cameracontroller.receiver.DisplayDeviceListReceiver");
+                boolean hasSemApi = false;
+                try {
+                    android.hardware.display.DisplayManager.class.getMethod("semGetWifiDisplayStatus");
+                    hasSemApi = true;
+                } catch (NoSuchMethodException ignored) {
+                }
+                if (!hasSemApi) {
+                    hook(Reflect.method(receiver, "onReceive", Context.class, Intent.class))
+                        .intercept(chain -> null);
+                }
+            });
         });
         installFeature("watch battery widget bridge", () -> WatchBatteryBridge.installPlugin(this, loader, app));
         installFeature("watch find bridge", () -> WatchFindBridge.install(this, app, loader, prefs));
@@ -453,6 +468,7 @@ public final class WatchModule extends XposedModule {
 
     private void installNotificationHooks(Context app, ClassLoader loader, SharedPreferences prefs) {
         installFeature("stock notification controls", () -> {
+            installAllowNotificationGuard(app, loader);
             Class<?> listener = Reflect.type(loader,
                 "com.google.android.libraries.wear.companion.notification.service.CompanionNotificationListenerService");
             int postedHooked = 0;
@@ -473,6 +489,44 @@ public final class WatchModule extends XposedModule {
             if (activeHooked == 0) {
                 hookActiveNotifications(NotificationListenerService.class, listener, app, prefs);
             }
+        });
+    }
+
+    private void installAllowNotificationGuard(Context app, ClassLoader loader) {
+        safely("suppress false-positive allow-notification prompt", () -> {
+            Class<?> helper = Reflect.type(loader,
+                "com.samsung.android.companionservice.service.ServiceHelper");
+            Method hasPerm = null;
+            try {
+                hasPerm = Reflect.method(helper, "hasNotificationPermission", Context.class);
+            } catch (NoSuchMethodException ignored) {
+            }
+            final Method permCheck = hasPerm;
+            Runnable clearStalePrompt = () -> {
+                if (NotificationPolicy.hasNotificationListenerAccess(app)) {
+                    android.app.NotificationManager nm = app.getSystemService(android.app.NotificationManager.class);
+                    if (nm != null) nm.cancel(2102);
+                }
+            };
+            clearStalePrompt.run();
+            hook(Reflect.method(helper, "makeAllowNotification", Context.class)).intercept(chain -> {
+                Context ctx = chain.getArg(0) instanceof Context arg ? arg : app;
+                boolean granted = NotificationPolicy.hasNotificationListenerAccess(ctx);
+                if (!granted && permCheck != null && chain.getThisObject() != null && ctx != null) {
+                    try {
+                        granted = Boolean.TRUE.equals(permCheck.invoke(chain.getThisObject(), ctx));
+                    } catch (ReflectiveOperationException | RuntimeException ignored) {
+                    }
+                }
+                if (granted) {
+                    if (ctx != null) {
+                        android.app.NotificationManager nm = ctx.getSystemService(android.app.NotificationManager.class);
+                        if (nm != null) nm.cancel(2102);
+                    }
+                    return null;
+                }
+                return chain.proceed();
+            });
         });
     }
 

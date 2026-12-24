@@ -98,6 +98,17 @@ public class StockWatchCompatibilityTest {
         assertEquals(0L, BluetoothCameraPreview.nextFrameTimestampUs(-1L, 1_000L, 0L));
         assertEquals(500L, BluetoothCameraPreview.nextFrameTimestampUs(1_000L, 1_500L, 0L));
         assertEquals(501L, BluetoothCameraPreview.nextFrameTimestampUs(1_000L, 1_200L, 500L));
+
+        assertEquals(30L, BluetoothCameraPreview.nextSampleDelayMs(1_000L, 1_020L, 50L));
+        assertEquals(0L, BluetoothCameraPreview.nextSampleDelayMs(1_000L, 1_080L, 50L));
+        assertEquals(50L, BluetoothCameraPreview.nextSampleDelayMs(0L, 1_020L, 50L));
+
+        byte[] payload = new byte[]{0x00, 0x00, 0x00, 0x01, 0x65, 0x11, 0x22};
+        byte[] header = CameraPreviewWire.frameHeader(payload, true, 123_456L, 7);
+        byte[] packet = CameraPreviewWire.framePacket(payload, true, 123_456L, 7);
+        assertEquals(header.length + payload.length, packet.length);
+        assertArrayEquals(header, java.util.Arrays.copyOfRange(packet, 0, header.length));
+        assertArrayEquals(payload, java.util.Arrays.copyOfRange(packet, header.length, packet.length));
     }
 
     @Test public void enablesWatchCameraControllerWhenCameraCategoryIsActiveWithoutBluetoothPreview() throws Exception {
@@ -206,6 +217,10 @@ public class StockWatchCompatibilityTest {
         assertFalse(StockWatchCamera.shouldRestartStaleSession("request-camera-start", "", 500L));
         assertTrue(StockWatchCamera.shouldRestartStaleSession("request-camera-start", "", 3_000L));
         assertFalse(StockWatchCamera.shouldRestartStaleSession("request-camera-start", "streaming", 10_000L));
+        assertTrue(StockWatchCamera.shouldStartPreviewOnCommand("notify-camera-controller-app-resumed"));
+        assertTrue(StockWatchCamera.shouldStartPreviewOnCommand("notify-camera-controller-app-launched"));
+        assertTrue(StockWatchCamera.shouldStartPreviewOnCommand("request-camera-start"));
+        assertFalse(StockWatchCamera.shouldStartPreviewOnCommand("notify-camera-controller-app-paused"));
         assertFalse(StockWatchCamera.shouldRestartStaleSession("notify-app-version", "", 500L));
         assertTrue(StockWatchCamera.shouldRestartStaleSession("notify-app-version", "streaming", 4_000L));
 

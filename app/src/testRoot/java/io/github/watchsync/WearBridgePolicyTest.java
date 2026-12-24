@@ -52,4 +52,26 @@ public class WearBridgePolicyTest {
         assertFalse(WearBridge.ownsRingingAlarm(1_650_000_001, false, true));
         assertFalse(WearBridge.ownsRingingAlarm(42, true, true));
     }
+
+    static final class ObfuscatedCapabilityJ {
+        private final java.util.Set<String> nodes;
+        ObfuscatedCapabilityJ(java.util.Set<String> nodes) { this.nodes = nodes; }
+        public java.util.Set<String> j() { return nodes; }
+    }
+
+    static final class ObfuscatedCapabilityCustom {
+        private final java.util.Set<String> nodes;
+        ObfuscatedCapabilityCustom(java.util.Set<String> nodes) { this.nodes = nodes; }
+        public java.util.Set<String> z9() { return nodes; }
+    }
+
+    @Test public void readsObfuscatedCapabilityNodesAndIncludesCameraInFallback() {
+        java.util.Set<String> expected = java.util.Set.of("watch-node-1");
+        assertEquals(expected, WearBridge.readCapabilityNodes(new ObfuscatedCapabilityJ(expected)));
+        assertEquals(expected, WearBridge.readCapabilityNodes(new ObfuscatedCapabilityCustom(expected)));
+        assertTrue(WearBridge.shouldFallbackCapability(WearBridge.ALARM_CAPABILITY));
+        assertTrue(WearBridge.shouldFallbackCapability("/w_timer/capability"));
+        assertTrue(WearBridge.shouldFallbackCapability(CameraProbe.WATCH_CAPABILITY));
+        assertFalse(WearBridge.shouldFallbackCapability("/unrelated/capability"));
+    }
 }
