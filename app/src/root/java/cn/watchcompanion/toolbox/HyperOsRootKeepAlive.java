@@ -45,7 +45,35 @@ final class HyperOsRootKeepAlive {
 
     static String applyHyperOsRootNoRestrict(Context context, Apps apps) throws Exception {
         SharedPreferences prefs = context.getSharedPreferences("watch", Context.MODE_PRIVATE);
-        return KeepAliveEngine.applyHyperOsRootNoRestrict(apps, SU_RUNNER, prefs, KeepAliveEngine.currentUserId());
+        int userId = KeepAliveEngine.currentUserId();
+        String report = KeepAliveEngine.applyHyperOsRootNoRestrict(apps, SU_RUNNER, prefs, userId);
+        ensureSelfHyperOsKeepAlive(context.getPackageName(), userId);
+        return report;
+    }
+
+    static void ensureSelfHyperOsKeepAlive(String pkg, int userId) {
+        if (!KeepAliveEngine.isValidPackageName(pkg)) return;
+        try {
+            SU_RUNNER.run("/system/bin/cmd appops set --user " + userId + " " + pkg + " 10008 allow");
+            SU_RUNNER.run("/system/bin/cmd appops set --user " + userId + " " + pkg + " RUN_IN_BACKGROUND allow");
+            SU_RUNNER.run("/system/bin/cmd appops set --user " + userId + " " + pkg + " RUN_ANY_IN_BACKGROUND allow");
+            SU_RUNNER.run("/system/bin/cmd deviceidle whitelist +" + pkg);
+            SU_RUNNER.run("/system/bin/am set-standby-bucket --user " + userId + " " + pkg + " active");
+            String where = "pkgName='" + pkg + "' AND userId=" + userId;
+            char quote = '"';
+            KeepAliveEngine.CommandResult existing = SU_RUNNER.run("content query --uri " + KeepAliveEngine.POWERKEEPER_URI
+                    + " --projection pkgName:bgControl:userId --where " + quote + where + quote);
+            if (KeepAliveEngine.parseBgControl(existing.output).isEmpty()) {
+                SU_RUNNER.run("content insert --uri " + KeepAliveEngine.POWERKEEPER_URI
+                        + " --bind pkgName:s:" + pkg
+                        + " --bind userId:i:" + userId
+                        + " --bind bgControl:s:" + KeepAliveEngine.POLICY_NO_RESTRICT);
+            }
+            SU_RUNNER.run("content update --uri " + KeepAliveEngine.POWERKEEPER_URI
+                    + " --bind bgControl:s:" + KeepAliveEngine.POLICY_NO_RESTRICT
+                    + " --where " + quote + where + quote);
+        } catch (Exception ignored) {
+        }
     }
 
     static String restoreHyperOsBackups(Context context, Apps apps) throws Exception {

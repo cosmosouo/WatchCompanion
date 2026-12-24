@@ -27,6 +27,7 @@ final class WearBridge {
     static final String DND_PATH = "/w_module_sec_watch_setting/phone/dnd/dnd_turn_on_now";
     private static final String ALARM_ITEM = "/c_alarm/item/";
     private static final String CLOCK_INFO = "/c_alarm/clockpackage_info";
+    static final String ALARM_NOTI_MAP = "/c_alarm/noti_map";
     static final String ALARM_CAPABILITY = "/w_alarm/capability";
     private static final String TIMER_CAPABILITY = "/w_timer/capability";
     // The stock watch requires this compatibility level for basic remote alarm operations.
@@ -52,6 +53,7 @@ final class WearBridge {
     private DndState lastDnd;
     private String lastCities;
     private String lastSleepSchedule;
+    private String lastAlarmNotiMap;
     private volatile boolean bridgeObserversRegistered;
     private volatile boolean cameraObserverRegistered;
     private long lastCameraLaunch;
@@ -101,6 +103,7 @@ final class WearBridge {
         options.registerOnSharedPreferenceChangeListener(optionListener);
         worker.execute(() -> {
             wire.bind(context);
+            WatchModule.safely("init notification settings", this::ensureNotificationSettingsInitialized);
             Log.i("WatchSync", "wear wire: " + wire.describe() + " ready=" + wire.ready());
             WatchModule.safely("initial watch reconcile", this::reconcileSafely);
         });
@@ -143,6 +146,7 @@ final class WearBridge {
         worker.schedule(() -> {
             ensureObserversRegistered();
             wire.bind(context);
+            WatchModule.safely("init notification settings", this::ensureNotificationSettingsInitialized);
             WatchModule.safely("watch reconnect reconcile", this::reconcileSafely);
             MessagesBridge.triggerRefresh();
         }, 2, TimeUnit.SECONDS);
@@ -223,6 +227,9 @@ final class WearBridge {
         if (canAdvertise && !advertised) {
             advertise(true);
         }
+        if (canAdvertise) {
+            WatchModule.safely("publish alarm notification map", this::publishAlarmNotificationMap);
+        }
         if (canAdvertise || advertised) {
             for (int id : Set.copyOf(published)) {
                 boolean isWake = id == WAKE_ID;
@@ -256,6 +263,41 @@ final class WearBridge {
         }
     }
 
+    static String buildAlarmNotificationMapPayload(Set<String> connectedNodes) throws Exception {
+        JSONObject map = new JSONObject();
+        if (connectedNodes != null) {
+            for (String nodeId : connectedNodes) {
+                if (nodeId != null && !nodeId.isBlank()) {
+                    map.put(nodeId, true);
+                }
+            }
+        }
+        return new JSONObject().put("noti_map", map).toString();
+    }
+
+    private void publishAlarmNotificationMap() throws Exception {
+        Set<String> connected = nodes();
+        if (connected.isEmpty()) return;
+        String payload = buildAlarmNotificationMapPayload(connected);
+        if (payload.equals(lastAlarmNotiMap)) return;
+        var item = dataItem(ALARM_NOTI_MAP);
+        putString(item, "noti_data", payload);
+        put(item);
+        lastAlarmNotiMap = payload;
+    }
+
+    private void ensureNotificationSettingsInitialized() {
+        for (String suffix : new String[]{
+                "alarm.model.AlarmNotificationSettings",
+                "timer.model.TimerNotificationSettings"}) {
+            try {
+                Object settings = notificationSettings(suffix);
+                Reflect.invoke(settings, "init", NONE);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private static boolean usable(Bundle state, String key) {
         return state.getString(key) != null && state.getLong(key + "_time") > 0;
     }
@@ -286,6 +328,39 @@ final class WearBridge {
         return (wake && id == WAKE_ID) || (alarms && AlarmIdentity.owns(id));
     }
 
+    static int extractAlarmActionId(String data) {
+        if (data == null) return -1;
+        String trimmed = data.trim();
+        if (trimmed.isEmpty()) return -1;
+        try {
+            if (trimmed.startsWith("{")) {
+                int parsed = new JSONObject(trimmed).optInt("id", -1);
+                return parsed > 0 ? parsed : -1;
+            }
+            int parsed = Integer.parseInt(trimmed);
+            return parsed > 0 ? parsed : -1;
+        } catch (NumberFormatException | JSONException ignored) {
+            return -1;
+        }
+    }
+
+    static JSONObject buildAlarmAlertCommand(String operation, String data, String node,
+                                             ClockStops.Delivery delivery, long now,
+                                             boolean alarmsEnabled, boolean wakeEnabled) throws Exception {
+        if (!alarmsEnabled && !wakeEnabled) return null;
+        JSONObject command = new JSONObject().put("op", operation);
+        if (delivery != null && delivery.acceptsAlarmAction(node, now)) {
+            int id = delivery.alarmId();
+            if (!ownsRingingAlarm(id, alarmsEnabled, wakeEnabled)) return null;
+            command.put("id", id).put("session", delivery.session());
+            return command;
+        }
+        int parsedId = extractAlarmActionId(data);
+        if (parsedId > 0 && !ownsRingingAlarm(parsedId, alarmsEnabled, wakeEnabled)) return null;
+        command.put("id", parsedId).put("session", 0L);
+        return command;
+    }
+
     boolean shouldAdvertise() {
         return advertised && (on(Config.ALARMS) || on(Config.BEDTIME));
     }
@@ -307,6 +382,10 @@ final class WearBridge {
         var item = dataItem(CLOCK_INFO);
         populateClockInfo(item, installed);
         put(item);
+        if (!installed) {
+            WatchModule.safely("delete alarm notification map", () -> deleteOwnedItem(ALARM_NOTI_MAP));
+            lastAlarmNotiMap = null;
+        }
         advertised = installed;
         saveLedger();
     }
@@ -617,7 +696,6 @@ final class WearBridge {
                 command.put("op", "delete").put("id", id);
             }
             case "/w_alarm/snooze", "/w_alarm/dismiss" -> {
-                if (!"Stop alarm".equals(data)) return false;
                 command.put("op", path.endsWith("snooze") ? "alarm_snooze" : "alarm_dismiss");
             }
             case "/w_timer/dismiss", "/w_timer/restart" -> {
@@ -640,11 +718,11 @@ final class WearBridge {
                     command.put("session", delivery.session());
                 } else if (alarmAlertAction) {
                     if (!on(Config.RING)) return;
-                    ClockStops.Delivery delivery = clockStops.delivery(ALARM_STOP);
-                    if (delivery == null || !delivery.acceptsAlarmAction(node, System.currentTimeMillis())) return;
-                    int id = delivery.alarmId();
-                    if (!ownsRingingAlarm(id, on(Config.ALARMS), on(Config.BEDTIME))) return;
-                    command.put("id", id).put("session", delivery.session());
+                    JSONObject resolved = buildAlarmAlertCommand(command.getString("op"), data, node,
+                        clockStops.delivery(ALARM_STOP), System.currentTimeMillis(),
+                        on(Config.ALARMS), on(Config.BEDTIME));
+                    if (resolved == null) return;
+                    command.put("id", resolved.getInt("id")).put("session", resolved.getLong("session"));
                 } else {
                     if (!on(Config.ALARMS)) return;
                     if (command.has("id") && !sentPayloads.containsKey(command.getInt("id"))) return;

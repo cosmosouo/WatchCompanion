@@ -173,7 +173,9 @@ final class ClockBridge {
             while (cursor.moveToNext()) {
                 int phoneId = cursor.getInt(0);
                 if (phoneId < 0 || !AlarmMapping.isSupportedDays(cursor.getInt(3)) || cursor.getLong(11) != 0) continue;
-                int watchId = alarmIdentity.getOrCreate(phoneId, alarmVersion(cursor));
+                int watchId = (ringingAlarm != null && phoneId == ringingId && AlarmIdentity.owns(ringingWatchId))
+                    ? ringingWatchId
+                    : alarmIdentity.getOrCreate(phoneId, alarmVersion(cursor));
                 if (watchId < 0) throw new IllegalStateException("Alarm identity unavailable");
                 Object alarm = constructor.newInstance(cursor);
                 Long alert = (Long) next.invoke(null, context, alarm);
@@ -182,6 +184,21 @@ final class ClockBridge {
             }
         }
         return result;
+    }
+
+    private int ensureWatchIdForPhoneAlarm(int phoneId) throws Exception {
+        synchronized (alarmIdentity) {
+            int watchId = alarmIdentity.currentId(phoneId);
+            if (AlarmIdentity.owns(watchId)) return watchId;
+            try (Cursor cursor = context.getContentResolver().query(
+                    ContentUris.withAppendedId(ALARMS, phoneId), PROJECTION, null, null, null)) {
+                if (cursor == null || !cursor.moveToFirst() || cursor.getInt(9) != 0 || cursor.getLong(11) != 0) {
+                    return -1;
+                }
+                if (!AlarmMapping.isSupportedDays(cursor.getInt(3))) return -1;
+                return alarmIdentity.getOrCreate(phoneId, alarmVersion(cursor));
+            }
+        }
     }
 
     private static String alarmVersion(Cursor cursor) throws Exception {
@@ -259,7 +276,7 @@ final class ClockBridge {
                     watchId = WearBridge.WAKE_ID;
                 } else {
                     if (!Config.enabled(prefs, Config.ALARMS, false) || id < 0) return;
-                    watchId = alarmIdentity.currentId(id);
+                    watchId = ensureWatchIdForPhoneAlarm(id);
                     if (watchId < 0) return;
                 }
                 Object daysOfWeek = Reflect.get(alarm, "daysOfWeek");
@@ -303,6 +320,7 @@ final class ClockBridge {
         long session = ringingSession;
         ringingSession = 0;
         sendEvent("ring", new JSONObject().put("kind", "stop").put("id", watchId).put("session", session));
+        refresh();
     }
 
     private void sendEvent(String kind, JSONObject value) throws Exception {
@@ -470,29 +488,69 @@ final class ClockBridge {
 
     private void applyAlarmAlertAction(String operation, long session, int watchId) {
         if (!Config.enabled(prefs, Config.RING, false)) return;
-        boolean wake = watchId == WearBridge.WAKE_ID;
-        if (wake ? !Config.enabled(prefs, Config.BEDTIME, false) : !Config.enabled(prefs, Config.ALARMS, false)) return;
         Object alarm = ringingAlarm;
-        if (alarm == null || session != ringingSession || watchId != ringingWatchId) return;
+        long activeSession = ringingSession;
+        int activeWatchId = ringingWatchId;
+        boolean fallbackActive = false;
+        if (alarm == null) {
+            alarm = currentRingingAlarmFromService();
+            if (alarm == null) return;
+            fallbackActive = true;
+        }
+        int activePhoneId;
+        try {
+            activePhoneId = (Integer) Reflect.get(alarm, "id");
+            if (activePhoneId == -2 || (Integer) Reflect.get(alarm, "type") != 0) return;
+        } catch (Exception unavailable) {
+            return;
+        }
+        boolean wake = activePhoneId == Integer.MIN_VALUE;
+        if (wake ? !Config.enabled(prefs, Config.BEDTIME, false) : !Config.enabled(prefs, Config.ALARMS, false)) return;
+        if (fallbackActive && activeWatchId < 0) {
+            activeWatchId = wake ? WearBridge.WAKE_ID : alarmIdentity.currentId(activePhoneId);
+        }
+        if (!matchesRingingAlarmAction(session, watchId, activeSession, activeWatchId)) return;
         boolean snooze = "alarm_snooze".equals(operation);
+        Object targetAlarm = alarm;
         main.post(() -> {
             try {
                 Class<?> alarmType = Reflect.type(loader, CLOCK_ROOT + "Alarm");
                 Class<?> helper = Reflect.type(loader, CLOCK_ROOT + "util.AlarmHelper");
                 if (snooze) {
-                    Reflect.method(helper, "snoozeAlarm", Context.class, alarmType).invoke(null, context, alarm);
+                    Reflect.method(helper, "snoozeAlarm", Context.class, alarmType).invoke(null, context, targetAlarm);
                 } else {
-                    Reflect.method(helper, "dismissAlarm", Context.class, alarmType).invoke(null, context, alarm);
+                    Reflect.method(helper, "dismissAlarm", Context.class, alarmType).invoke(null, context, targetAlarm);
                     WatchModule.safely("reset snooze reminder count", () ->
                         Reflect.method(Reflect.type(loader, CLOCK_ROOT + "settings.AlarmSettingsActivity"),
                             "resetSnoozeRepeatCountRemind").invoke(null));
                 }
                 Reflect.method(helper, "notifyToFinishAlertUI", Context.class).invoke(null, context);
+                refresh();
             } catch (Exception e) {
                 Log.w("WatchSync", "Watch alarm action failed: " + operation, e);
                 status("clock", "command_failed");
             }
         });
+    }
+
+    static boolean matchesRingingAlarmAction(long requestedSession, int requestedWatchId,
+                                             long activeSession, int activeWatchId) {
+        if (requestedSession > 0L && activeSession > 0L && requestedSession == activeSession) {
+            return requestedWatchId <= 0 || activeWatchId <= 0 || requestedWatchId == activeWatchId;
+        }
+        if (requestedWatchId > 0 && activeWatchId > 0 && requestedWatchId == activeWatchId) {
+            return requestedSession == 0L || activeSession == 0L || requestedSession == activeSession;
+        }
+        return requestedSession == 0L && requestedWatchId <= 0;
+    }
+
+    private Object currentRingingAlarmFromService() {
+        try {
+            Class<?> service = Reflect.type(loader, CLOCK_ROOT + "alarm.alert.AlarmService");
+            return Reflect.method(service, "getCurrentAlarm").invoke(null);
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private void applyRecord(JSONObject command, String operation) throws Exception {
@@ -501,10 +559,17 @@ final class ClockBridge {
         if (id < 0) return;
         Class<?> alarmType = Reflect.type(loader, CLOCK_ROOT + "Alarm");
         Object alarm;
+        int currentHour;
+        int currentMinute;
+        int currentDays;
         try (Cursor cursor = context.getContentResolver().query(ContentUris.withAppendedId(ALARMS, id),
                 PROJECTION, null, null, null)) {
-            if (cursor == null || !cursor.moveToFirst() || cursor.getInt(9) != 0 || cursor.getLong(11) != 0
-                    || !alarmIdentity.matches(watchId, alarmVersion(cursor))) return;
+            if (cursor == null || !cursor.moveToFirst() || cursor.getInt(9) != 0 || cursor.getLong(11) != 0) return;
+            boolean activeRingTarget = ringingAlarm != null && id == ringingId && watchId == ringingWatchId;
+            if (!activeRingTarget && !alarmIdentity.matches(watchId, alarmVersion(cursor))) return;
+            currentHour = cursor.getInt(1);
+            currentMinute = cursor.getInt(2);
+            currentDays = cursor.getInt(3);
             alarm = alarmType.getConstructor(Cursor.class).newInstance(cursor);
         }
         Class<?> helper = Reflect.type(loader, CLOCK_ROOT + "util.AlarmHelper");
@@ -517,6 +582,16 @@ final class ClockBridge {
             int minute = time % 100;
             if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return;
             boolean enabled = command.getInt("active") == 1;
+            if (!enabled && ringingAlarm != null && id == ringingId
+                    && hour == currentHour && minute == currentMinute) {
+                if (Config.enabled(prefs, Config.RING, false)) {
+                    applyAlarmAlertAction("alarm_dismiss", 0L, watchId);
+                }
+                if (currentDays != 0) {
+                    refresh();
+                    return;
+                }
+            }
             Reflect.field(alarmType, "hour").setInt(alarm, hour);
             Reflect.field(alarmType, "minutes").setInt(alarm, minute);
             Reflect.field(alarmType, "enabled").setBoolean(alarm, enabled);

@@ -4,6 +4,7 @@ import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.app.AppOpsManager;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
@@ -13,9 +14,15 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Process;
 import android.os.SystemClock;
+import android.provider.Settings;
+import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.LinkedHashSet;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -57,6 +64,7 @@ public final class SyncProvider extends ContentProvider {
     private HealthExchange health;
     private ScaleExchange scales;
     private Context context;
+    private static final AtomicBoolean SELF_AUTOSTART_CHECKED = new AtomicBoolean(false);
 
     @Override public boolean onCreate() {
         context = getContext();
@@ -66,7 +74,63 @@ public final class SyncProvider extends ContentProvider {
         recordings = new RecordingQueue(context);
         health = new HealthExchange(state, () -> notifyAt(HEALTH_SOURCE_EVENT), () -> notifyAt(HEALTH_TARGET_EVENT));
         scales = new ScaleExchange(state, () -> notifyAt(SCALE_SOURCE_EVENT), () -> notifyAt(SCALE_TARGET_EVENT));
+        scheduleSelfAutostartHeal(context, state);
         return true;
+    }
+
+    private static void scheduleSelfAutostartHeal(Context context, SharedPreferences state) {
+        if (context == null || !SELF_AUTOSTART_CHECKED.compareAndSet(false, true)) return;
+        if (!Config.signed(Config.info(context, PairingPolicy.SECURITY), Config.CLOCK_SIGNER)) return;
+        int bootCount = Settings.Global.getInt(context.getContentResolver(), Settings.Global.BOOT_COUNT, -1);
+        boolean alreadyHealedThisBoot = bootCount >= 0 && state.getInt("hyperos_keepalive_healed_boot", -2) == bootCount;
+        if (isMiuiAutostartAllowed(context) && alreadyHealedThisBoot) return;
+        Set<String> targets = new LinkedHashSet<>();
+        String ownPkg = context.getPackageName();
+        if (ownPkg != null && ownPkg.matches("[A-Za-z0-9._]+")) targets.add(ownPkg);
+        String watchPkg = state.getString("active_watch_package", null);
+        if (!WatchPlugins.isManager(watchPkg)) watchPkg = WatchPlugins.active(context, null);
+        if (watchPkg != null && WatchPlugins.isManager(watchPkg) && watchPkg.matches("[A-Za-z0-9._]+")) {
+            targets.add(watchPkg);
+        }
+        if (targets.isEmpty()) return;
+        Thread worker = new Thread(() -> {
+            int userId = Process.myUid() / 100_000;
+            StringBuilder script = new StringBuilder();
+            for (String pkg : targets) {
+                if (script.length() > 0) script.append("; ");
+                script.append("/system/bin/cmd appops set --user ").append(userId).append(' ').append(pkg).append(" 10008 allow")
+                    .append("; /system/bin/cmd appops set --user ").append(userId).append(' ').append(pkg).append(" RUN_IN_BACKGROUND allow")
+                    .append("; /system/bin/cmd appops set --user ").append(userId).append(' ').append(pkg).append(" RUN_ANY_IN_BACKGROUND allow")
+                    .append("; /system/bin/cmd deviceidle whitelist +").append(pkg)
+                    .append("; /system/bin/content update --uri content://com.miui.powerkeeper.configure/userTable")
+                    .append(" --bind bgControl:s:noRestrict --where \"pkgName='").append(pkg)
+                    .append("' AND userId=").append(userId).append('"');
+            }
+            java.lang.Process proc = null;
+            try {
+                proc = new ProcessBuilder("su", "-c", script.toString()).redirectErrorStream(true).start();
+                if (proc.waitFor(10, TimeUnit.SECONDS) && proc.exitValue() == 0 && bootCount >= 0) {
+                    state.edit().putInt("hyperos_keepalive_healed_boot", bootCount).apply();
+                }
+            } catch (IOException | InterruptedException | RuntimeException ignored) {
+            } finally {
+                if (proc != null) proc.destroyForcibly();
+            }
+        }, "watchsync-self-autostart");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private static boolean isMiuiAutostartAllowed(Context context) {
+        try {
+            AppOpsManager ops = context.getSystemService(AppOpsManager.class);
+            if (ops == null) return true;
+            var checkOp = AppOpsManager.class.getMethod("checkOpNoThrow", int.class, int.class, String.class);
+            Object mode = checkOp.invoke(ops, 10008, Process.myUid(), context.getPackageName());
+            return mode instanceof Integer && (Integer) mode == AppOpsManager.MODE_ALLOWED;
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return true;
+        }
     }
 
     @Override public Bundle call(String method, String arg, Bundle extras) {
@@ -257,7 +321,8 @@ public final class SyncProvider extends ContentProvider {
                     return result;
                 }
                 case "diagnostic_append" -> {
-                    require(own || plugin || camera || samsungHealth);
+                    require(own || plugin || camera || samsungHealth || clock
+                        || xiaomiHealth || notes || recorder || xiaomiBluetooth);
                     if (extras == null) throw new IllegalArgumentException("Missing diagnostic entry");
                     try {
                         DiagnosticLog.append(bounded(extras, "entry"));

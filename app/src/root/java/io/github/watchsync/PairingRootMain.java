@@ -44,6 +44,7 @@ public final class PairingRootMain {
         "PERM_ID_SHOW_WHEN_LOCKED",
         "PERM_ID_SYSTEMALERT"
     );
+    static final String MIUI_AUTOSTART_APPOP = "10008";
     private static final List<String> MIUI_BG_LAUNCH_APPOPS = List.of("10021", "10020");
 
     static List<String> miuiBackgroundPermissionFields() {
@@ -153,7 +154,7 @@ public final class PairingRootMain {
                 break;
             }
         }
-        if (hasPrepared) {
+        if (hasPrepared || boot) {
             applyBackgroundKeepalive(BuildConfig.APPLICATION_ID);
             if (miui && !boot) {
                 selfAutostart = requestMiuiPermissions(BuildConfig.APPLICATION_ID);
@@ -241,6 +242,7 @@ public final class PairingRootMain {
         command("/system/bin/cmd", "usagestats", "set-standby-bucket", "--user", id, pkg, "active");
         if (user == 0) command("/system/bin/cmd", "deviceidle", "whitelist", "+" + pkg);
         if (!miui) return false;
+        command("/system/bin/cmd", "appops", "set", "--user", id, pkg, MIUI_AUTOSTART_APPOP, "allow");
         ensureNoRestrictions(pkg);
         return lockInMemory(pkg);
     }
@@ -381,6 +383,14 @@ public final class PairingRootMain {
             values.put("bgControl", "noRestrict");
             values.put("lastConfigured", System.currentTimeMillis());
             resolver.insert(uri, values);
+        } catch (Exception ignored) { }
+        if (hasNoRestrictions(pkg)) return;
+        try {
+            ContentValues updateValues = new ContentValues();
+            updateValues.put("bgControl", "noRestrict");
+            updateValues.put("lastConfigured", System.currentTimeMillis());
+            resolver.update(uri, updateValues, "pkgName = ? AND userId = ?",
+                new String[]{pkg, Integer.toString(user)});
         } catch (Exception ignored) { }
         if (hasNoRestrictions(pkg)) return;
         try {

@@ -1,6 +1,7 @@
 package io.github.watchsync;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
@@ -97,5 +98,15 @@ public class DeviceFixVerificationTest {
         assertEquals(XiaomiWeather.WAITING_SOURCE, waitingSource.getString(XiaomiWeather.SOURCE_STATUS));
 
         assertEquals(null, XiaomiWeather.readFromDatabaseFile(context, new java.io.File("nonexistent_weather.db"), true));
+    }
+
+    @Test
+    public void clockBridgeMatchesRingingAlarmActionsAcrossExactAndWildcardSessions() {
+        assertTrue(ClockBridge.matchesRingingAlarmAction(100L, 1_650_000_004, 100L, 1_650_000_004));
+        assertTrue(ClockBridge.matchesRingingAlarmAction(0L, -1, 100L, 1_650_000_004));
+        assertTrue(ClockBridge.matchesRingingAlarmAction(0L, 1_650_000_004, 100L, 1_650_000_004));
+        assertTrue(ClockBridge.matchesRingingAlarmAction(0L, -1, 0L, -1));
+        assertFalse(ClockBridge.matchesRingingAlarmAction(0L, 1_650_000_009, 100L, 1_650_000_004));
+        assertFalse(ClockBridge.matchesRingingAlarmAction(200L, 1_650_000_004, 100L, 1_650_000_004));
     }
 }

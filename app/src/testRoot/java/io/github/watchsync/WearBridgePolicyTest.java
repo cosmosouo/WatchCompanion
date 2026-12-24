@@ -2,8 +2,11 @@ package io.github.watchsync;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import java.util.Set;
 import org.json.JSONObject;
 import org.junit.Test;
 
@@ -73,5 +76,47 @@ public class WearBridgePolicyTest {
         assertTrue(WearBridge.shouldFallbackCapability("/w_timer/capability"));
         assertTrue(WearBridge.shouldFallbackCapability(CameraProbe.WATCH_CAPABILITY));
         assertFalse(WearBridge.shouldFallbackCapability("/unrelated/capability"));
+    }
+
+    @Test public void buildsAlarmNotificationMapPayloadForConnectedWatchNodes() throws Exception {
+        String payload = WearBridge.buildAlarmNotificationMapPayload(Set.of("e4161af3"));
+        JSONObject json = new JSONObject(payload);
+        JSONObject map = json.getJSONObject("noti_map");
+        assertTrue(map.getBoolean("e4161af3"));
+    }
+
+    @Test public void parsesAlarmActionPayloadsAndAllowsWildcardWhenDeliveryMissing() throws Exception {
+        assertEquals(-1, WearBridge.extractAlarmActionId("Stop alarm"));
+        assertEquals(-1, WearBridge.extractAlarmActionId(""));
+        assertEquals(1_650_000_004, WearBridge.extractAlarmActionId("1650000004"));
+        String jsonIdPayload = new JSONObject().put("id", 1_650_000_004).toString();
+        assertEquals(1_650_000_004, WearBridge.extractAlarmActionId(jsonIdPayload));
+
+        long now = 1_700_000_000_000L;
+        ClockStops.Delivery active = new ClockStops.Delivery(99L, now - 2_000L, 1_650_000_004, Set.of("node-1"));
+        JSONObject withDelivery = WearBridge.buildAlarmAlertCommand(
+            "alarm_dismiss", "Stop alarm", "node-1", active, now, true, false);
+        assertNotNull(withDelivery);
+        assertEquals("alarm_dismiss", withDelivery.getString("op"));
+        assertEquals(1_650_000_004, withDelivery.getInt("id"));
+        assertEquals(99L, withDelivery.getLong("session"));
+
+        JSONObject withoutDelivery = WearBridge.buildAlarmAlertCommand(
+            "alarm_snooze", "Stop alarm", "node-1", null, now, true, false);
+        assertNotNull(withoutDelivery);
+        assertEquals("alarm_snooze", withoutDelivery.getString("op"));
+        assertEquals(-1, withoutDelivery.getInt("id"));
+        assertEquals(0L, withoutDelivery.getLong("session"));
+
+        JSONObject withJsonId = WearBridge.buildAlarmAlertCommand(
+            "alarm_dismiss", jsonIdPayload, "node-1", null, now, true, false);
+        assertNotNull(withJsonId);
+        assertEquals(1_650_000_004, withJsonId.getInt("id"));
+        assertEquals(0L, withJsonId.getLong("session"));
+
+        assertNull(WearBridge.buildAlarmAlertCommand(
+            "alarm_dismiss", "Stop alarm", "node-1", null, now, false, false));
+        assertNull(WearBridge.buildAlarmAlertCommand(
+            "alarm_dismiss", "1650000004", "node-1", null, now, false, true));
     }
 }

@@ -353,6 +353,7 @@ final class KeepAliveEngine {
         if (anyBg.exitCode != 0) issues.add("任意后台策略失败");
         CommandResult bucket = runner.run("/system/bin/am set-standby-bucket --user " + userId + " " + pkg + " active");
         if (bucket.exitCode != 0) issues.add("活跃分组设置失败");
+        runner.run("/system/bin/cmd appops set --user " + userId + " " + pkg + " 10008 allow");
         if (issues.isEmpty()) return "";
         return String.join("、", issues);
     }
