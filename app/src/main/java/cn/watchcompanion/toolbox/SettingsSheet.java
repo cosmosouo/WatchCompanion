@@ -141,7 +141,7 @@ final class SettingsSheet {
         items.add(SearchItem.searchOnlyToggle(
                 gNet,
                 "自动尝试 Aptoide",
-                "三大主商店无合适包时自动尝试 Aptoide",
+                "主商店无合适包或历史库首屏无结果时自动尝试 Aptoide",
                 "aptoide 备用源 mirror fallback",
                 apps.prefs.getBoolean(AptoideStore.AUTO, false),
                 (v, on) -> { apps.prefs.edit().putBoolean(AptoideStore.AUTO, on).apply(); host.onSettingsChanged(); }
@@ -192,7 +192,7 @@ final class SettingsSheet {
                 gQuick,
                 u.tr("历史版本回退"),
                 HistoryCatalog.Source.saved(u.activity).label + " · 按版本追溯并下载历史 APK",
-                "历史 版本 回退 降级 hais 豌豆荚 wandoujia apkmirror history rollback downgrade",
+                "历史 版本 回退 降级 hais 豌豆荚 wandoujia aptoide apkmirror history rollback downgrade",
                 R.drawable.ic_history,
                 () -> { sheet.dialog.dismiss(); host.openHistoryPicker(); }
         ));

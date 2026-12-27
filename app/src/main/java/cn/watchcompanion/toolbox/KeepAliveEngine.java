@@ -63,18 +63,20 @@ final class KeepAliveEngine {
         final String packageName;
         final String title;
         final boolean installed;
-        final boolean batteryWhitelisted;
+        final Boolean batteryWhitelisted;
         final String powerKeeperPolicy;
         final FreezeState freezeState;
+        final HyperOsAccess hyperOsAccess;
 
-        PackageStatus(String packageName, String title, boolean installed, boolean batteryWhitelisted,
-                      String powerKeeperPolicy, FreezeState freezeState) {
+        PackageStatus(String packageName, String title, boolean installed, Boolean batteryWhitelisted,
+                      String powerKeeperPolicy, FreezeState freezeState, HyperOsAccess hyperOsAccess) {
             this.packageName = packageName;
             this.title = title;
             this.installed = installed;
             this.batteryWhitelisted = batteryWhitelisted;
             this.powerKeeperPolicy = powerKeeperPolicy == null ? "" : powerKeeperPolicy;
             this.freezeState = freezeState == null ? FreezeState.UNKNOWN : freezeState;
+            this.hyperOsAccess = hyperOsAccess;
         }
 
         String policyLabel() {
@@ -144,12 +146,16 @@ final class KeepAliveEngine {
     }
 
     static boolean isIgnoringBatteryOptimizations(Context context, String pkg) {
-        if (context == null || !isValidPackageName(pkg)) return false;
+        return Boolean.TRUE.equals(batteryWhitelistStatus(context, pkg));
+    }
+
+    static Boolean batteryWhitelistStatus(Context context, String pkg) {
+        if (context == null || !isValidPackageName(pkg)) return null;
         try {
             PowerManager power = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
-            return power != null && power.isIgnoringBatteryOptimizations(pkg);
+            return power == null ? null : power.isIgnoringBatteryOptimizations(pkg);
         } catch (RuntimeException ignored) {
-            return false;
+            return null;
         }
     }
 
@@ -211,9 +217,15 @@ final class KeepAliveEngine {
         return inspectStatus(context, apps, false, null, currentUserId(), false);
     }
 
+    static List<String> statusTargets(Apps apps, boolean hyperOs) {
+        List<String> targets = targetPackages(apps, true);
+        if (hyperOs && apps.installed(Catalog.MONITOR) != null) targets.add(Catalog.MONITOR);
+        return targets;
+    }
+
     static List<PackageStatus> inspectStatus(Context context, Apps apps, boolean queryRoot,
                                              CommandRunner runner, int userId, boolean queryPowerKeeper) throws Exception {
-        List<String> targets = targetPackages(apps, true);
+        List<String> targets = statusTargets(apps, queryRoot && queryPowerKeeper);
         if (queryRoot) {
             ensureRootAvailable(runner);
         }
@@ -221,19 +233,30 @@ final class KeepAliveEngine {
         for (String pkg : targets) {
             PackageInfo info = apps.installed(pkg);
             boolean installed = info != null;
-            boolean whitelisted = installed && isIgnoringBatteryOptimizations(context, pkg);
+            Boolean whitelisted = installed ? batteryWhitelistStatus(context, pkg) : null;
             String policy = "";
+            HyperOsAccess access = null;
             FreezeState freeze = FreezeState.UNKNOWN;
             if (installed && queryRoot) {
                 if (queryPowerKeeper) {
-                    policy = queryBgControl(runner, pkg, userId);
+                    try {
+                        policy = queryBgControl(runner, pkg, userId);
+                    } catch (IOException | SecurityException unavailable) { }
+                    try {
+                        CommandResult result = runner.run("/system/bin/cmd appops get --user " + userId + " " + pkg);
+                        access = new HyperOsAccess(result.exitCode == 0 ? result.output : "");
+                    } catch (IOException | SecurityException unavailable) {
+                        access = new HyperOsAccess("");
+                    }
                 }
                 int uid = info.applicationInfo == null ? -1 : info.applicationInfo.uid;
                 if (uid > 0) {
-                    freeze = queryCgroupFreeze(runner, uid);
+                    try {
+                        freeze = queryCgroupFreeze(runner, uid);
+                    } catch (IOException | SecurityException unavailable) { }
                 }
             }
-            statuses.add(new PackageStatus(pkg, apps.title(pkg), installed, whitelisted, policy, freeze));
+            statuses.add(new PackageStatus(pkg, apps.title(pkg), installed, whitelisted, policy, freeze, access));
         }
         return statuses;
     }
@@ -253,10 +276,21 @@ final class KeepAliveEngine {
         for (String pkg : targets) {
             if (!isAllowedPackage(pkg)) continue;
             report.append(apps.title(pkg)).append('\n');
-            String previous = queryBgControl(runner, pkg, userId);
+            if (Catalog.plugin(pkg) && !apps.trusted(apps.installed(pkg))) {
+                report.append("  插件签名未确认，已跳过\n\n");
+                continue;
+            }
+            String previous;
+            try {
+                previous = queryBgControl(runner, pkg, userId);
+            } catch (IOException | SecurityException unavailable) {
+                report.append("  原省电策略未能核验，已跳过\n\n");
+                continue;
+            }
             String backupKey = PREF_BACKUP_PREFIX + pkg;
-            if (!previous.isEmpty() && isValidPolicyValue(previous) && !prefs.contains(backupKey)) {
-                prefs.edit().putString(backupKey, previous).apply();
+            if (!backupPolicy(prefs, pkg, previous)) {
+                report.append("  原省电策略备份失败，已跳过\n\n");
+                continue;
             }
             String where = "pkgName='" + pkg + "' AND userId=" + userId;
             if (previous.isEmpty()) {
@@ -265,12 +299,15 @@ final class KeepAliveEngine {
                         + " --bind userId:i:" + userId
                         + " --bind bgControl:s:" + POLICY_NO_RESTRICT);
             }
-            runner.run("content update --uri " + POWERKEEPER_URI
-                    + " --bind bgControl:s:" + POLICY_NO_RESTRICT
-                    + " --where \"" + where + "\"");
-            String verified = queryBgControl(runner, pkg, userId);
+            if (!POLICY_NO_RESTRICT.equals(previous)) {
+                runner.run("content update --uri " + POWERKEEPER_URI
+                        + " --bind bgControl:s:" + POLICY_NO_RESTRICT
+                        + " --where \"" + where + "\"");
+            }
+            String verified = verifyBgControl(runner, pkg, userId, POLICY_NO_RESTRICT);
             if (POLICY_NO_RESTRICT.equals(verified)) {
-                String fromText = previous.isEmpty() ? "" : "（原：" + formatPolicyLabel(previous) + "，已备份）";
+                String fromText = previous.isEmpty() || POLICY_NO_RESTRICT.equals(previous) ? ""
+                        : "（原：" + formatPolicyLabel(prefs.getString(backupKey, previous)) + "，已备份）";
                 report.append("  HyperOS 省电策略 · 已设为无限制").append(fromText).append('\n');
             } else {
                 String actual = verified.isEmpty() ? "未读取到记录" : formatPolicyLabel(verified);
@@ -303,7 +340,7 @@ final class KeepAliveEngine {
             runner.run("content update --uri " + POWERKEEPER_URI
                     + " --bind bgControl:s:" + original
                     + " --where \"" + where + "\"");
-            String verified = queryBgControl(runner, pkg, userId);
+            String verified = verifyBgControl(runner, pkg, userId, original);
             if (original.equals(verified)) {
                 prefs.edit().remove(PREF_BACKUP_PREFIX + pkg).apply();
                 report.append("  HyperOS 省电策略 · 已恢复为").append(formatPolicyLabel(original)).append("\n\n");
@@ -315,20 +352,53 @@ final class KeepAliveEngine {
         return report.toString().trim();
     }
 
-    private static void ensureRootAvailable(CommandRunner runner) throws IOException, InterruptedException {
+    static boolean backupPolicy(SharedPreferences prefs, String pkg, String previous) {
+        if (previous.isEmpty() || POLICY_NO_RESTRICT.equals(previous)) return true;
+        String key = PREF_BACKUP_PREFIX + pkg;
+        if (prefs.contains(key)) return readBackups(prefs).containsKey(pkg);
+        return prefs.edit().putString(key, previous).commit();
+    }
+
+    static void ensureRootAvailable(CommandRunner runner) throws IOException, InterruptedException {
         CommandResult check = runner.run("id -u");
         if (check.exitCode != 0 || !"0".equals(check.output.trim())) {
             throw new IOException("Root 权限不可用或已被拒绝，请先在 Magisk / KernelSU / APatch 中授予 Root 权限");
         }
     }
 
-    private static String queryBgControl(CommandRunner runner, String pkg, int userId)
+    static String queryBgControl(CommandRunner runner, String pkg, int userId)
             throws IOException, InterruptedException {
         String cmd = "content query --uri " + POWERKEEPER_URI
                 + " --projection pkgName:bgControl:userId"
                 + " --where \"pkgName='" + pkg + "' AND userId=" + userId + "\"";
         CommandResult res = runner.run(cmd);
-        return parseBgControl(res.output);
+        if (res.exitCode != 0) throw new IOException("未能读取 HyperOS 省电策略");
+        return checkedPolicy(res.output, pkg, userId);
+    }
+
+    static String checkedPolicy(String output, String pkg, int userId) throws IOException {
+        String row = output.trim();
+        if (row.equals("No result found.")) return "";
+        if (row.startsWith("Row:") && !row.contains("\n")) {
+            List<String> fields = java.util.Arrays.asList(row.replaceFirst("^Row:\\s*\\d+\\s+", "").split(",\\s*"));
+            String policy = parseBgControl(row);
+            if (fields.size() == 3 && fields.contains("pkgName=" + pkg) && fields.contains("userId=" + userId)
+                    && fields.contains("bgControl=" + policy) && isValidPolicyValue(policy)
+                    && !"null".equalsIgnoreCase(policy)) return policy;
+        }
+        throw new IOException("HyperOS 省电策略记录未能核验");
+    }
+
+    private static String verifyBgControl(CommandRunner runner, String pkg, int userId, String expected)
+            throws InterruptedException {
+        try {
+            String current = queryBgControl(runner, pkg, userId);
+            if (expected.equals(current)) return current;
+            Thread.sleep(150);
+            return queryBgControl(runner, pkg, userId);
+        } catch (IOException | SecurityException unavailable) {
+            return "";
+        }
     }
 
     private static FreezeState queryCgroupFreeze(CommandRunner runner, int uid)
@@ -336,7 +406,7 @@ final class KeepAliveEngine {
         String cmd = "cat /sys/fs/cgroup/apps/uid_" + uid + "/pid_*/cgroup.freeze 2>/dev/null"
                 + " || cat /sys/fs/cgroup/uid_" + uid + "/pid_*/cgroup.freeze 2>/dev/null || true";
         CommandResult res = runner.run(cmd);
-        return parseCgroupFreeze(res.output);
+        return res.exitCode == 0 ? parseCgroupFreeze(res.output) : FreezeState.UNKNOWN;
     }
 
     private static String applyStandardKeepAliveViaRunner(CommandRunner runner, String pkg, int userId)

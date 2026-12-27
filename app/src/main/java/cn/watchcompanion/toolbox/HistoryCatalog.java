@@ -38,6 +38,8 @@ final class HistoryCatalog {
     static final String WDJ_CALLER = "secret.wdj.client";
     private static final String WDJ_SALT = "LVJd97AbRtikeYRRhi3ocdwSD";
     static final int WDJ_PAGE_SIZE = 20;
+    private static final int WDJ_CONNECT_TIMEOUT_MS = 4_000;
+    private static final int WDJ_READ_TIMEOUT_MS = 7_000;
     private static final String WDJ_API_UA = "Dalvik/2.1.0 (Linux; U; Android 15; AppMarket)";
     private static final String WDJ_DOWNLOAD_UA =
             "Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 5.2; Trident/4.0; "
@@ -47,6 +49,7 @@ final class HistoryCatalog {
     enum Source {
         HAIS("hais", "HAIS 历史库"),
         WANDOUJIA("wandoujia", "豌豆荚历史库"),
+        APTOIDE("aptoide", "Aptoide"),
         APKMIRROR("apkmirror", "APKMirror");
 
         final String key;
@@ -62,6 +65,12 @@ final class HistoryCatalog {
 
         static Source saved(Context context) {
             return fromKey(context.getSharedPreferences("watch", Context.MODE_PRIVATE).getString(PREF_SOURCE, HAIS.key));
+        }
+
+        Source forPackage(String id) {
+            if (this == APTOIDE && !AptoideStore.supports(id)) return HAIS;
+            if (this == APKMIRROR && !Catalog.listed(id)) return HAIS;
+            return this;
         }
 
         static void save(Context context, Source source) {
@@ -121,6 +130,7 @@ final class HistoryCatalog {
     private HistoryCatalog() {}
 
     static Page fetch(String packageName, Source source, int offset) throws Exception {
+        if (source == Source.APTOIDE) return AptoideStore.history(packageName, offset);
         if (source == Source.WANDOUJIA) {
             return fetchWandoujia(packageName, offset);
         }
@@ -131,7 +141,11 @@ final class HistoryCatalog {
     }
 
     static Catalog.Release toRelease(VersionEntry entry) throws IOException {
-        if (entry == null) throw new IOException("历史版本信息无效");
+        if (entry == null || entry.source == null || entry.source == Source.APKMIRROR) throw new IOException("历史版本信息无效");
+        if (entry.source == Source.APTOIDE) {
+            return Catalog.Release.historicalLazy(entry.packageName, entry.versionName, entry.versionCode, entry.size,
+                    entry.source.label, () -> AptoideStore.resolveHistory(entry)).fromAptoide(entry.packageName);
+        }
         if (entry.source == Source.HAIS) {
             if (!entry.downloadUrl.isEmpty()) {
                 return Catalog.Release.historical(
@@ -151,12 +165,19 @@ final class HistoryCatalog {
     static Page fetchHais(String packageName, int offset) throws Exception {
         if (packageName == null || packageName.trim().isEmpty()) throw new IOException("HAIS 缺少包名");
         int safeOffset = Math.max(0, offset);
-        int pageNum = safeOffset / HAIS_PAGE_SIZE + 1;
+        int pageNum = haisPage(safeOffset);
         String encoded = URLEncoder.encode(packageName.trim(), "UTF-8");
         String url = HAIS_BASE + "/apk/list?packages=" + encoded
                 + "&source=&keyword=&pageNum=" + pageNum + "&pageSize=" + HAIS_PAGE_SIZE + "&order=";
         JSONObject data = haisGet(url);
+        if (data.optJSONArray("records") == null || data.optInt("current", pageNum) != pageNum) {
+            throw new IOException("HAIS 返回的历史版本页无效");
+        }
         return parseHaisPage(packageName, data, safeOffset);
+    }
+
+    private static int haisPage(int offset) {
+        return offset <= 0 ? 1 : (offset - 1) / HAIS_PAGE_SIZE + 2;
     }
 
     static Page parseHaisPage(String packageName, JSONObject data, int safeOffset) {
@@ -166,8 +187,8 @@ final class HistoryCatalog {
         int rawCount = records == null ? 0 : records.length();
         for (int i = 0; i < rawCount; i++) {
             JSONObject rec = records.optJSONObject(i);
-            if (rec == null || !packageName.equals(rec.optString("packages"))) continue;
-            String shortId = rec.optString("id");
+            if (rec == null || rec.isNull("id") || !packageName.equals(rec.optString("packages"))) continue;
+            String shortId = rec.optString("id", "").trim();
             if (shortId.isEmpty()) continue;
             String time = rec.optString("addTime");
             if (time.isEmpty()) time = rec.optString("createTime");
@@ -177,7 +198,7 @@ final class HistoryCatalog {
                     rec.optString("versionName"),
                     rec.optLong("versionCode", 0L),
                     rec.optLong("size", -1L),
-                    rec.optInt("targetSdkVersion", 0),
+                    rec.optInt("minSdkVersion", 0),
                     parseHaisTime(time),
                     "",
                     rec.optString("md5").toUpperCase(Locale.ROOT),
@@ -186,9 +207,11 @@ final class HistoryCatalog {
                     Collections.emptyMap()
             ));
         }
-        int current = data.optInt("current", 1);
+        int current = data.optInt("current", haisPage(safeOffset));
         int pages = data.optInt("pages", 1);
-        Integer next = current < pages ? safeOffset + rawCount : null;
+        long offset = (current - 1L) * HAIS_PAGE_SIZE + rawCount;
+        Integer next = rawCount > 0 && current < pages && offset > safeOffset && offset <= Integer.MAX_VALUE
+                ? (int) offset : null;
         return new Page(items, next);
     }
 
@@ -208,6 +231,11 @@ final class HistoryCatalog {
         if (direct.isEmpty()) throw new IOException("HAIS 未提供该历史版本的下载直链");
         String versionName = info.optString("versionName", entry.versionName);
         long versionCode = info.optLong("versionCode", entry.versionCode);
+        if (!entry.packageName.equals(info.optString("packages", entry.packageName))
+                || (entry.versionCode > 0 && entry.versionCode != versionCode)
+                || (!entry.versionName.isEmpty() && !entry.versionName.equals(versionName))) {
+            throw new IOException("商店版本已变化，请重新检查");
+        }
         long size = info.optLong("size", entry.size);
         String md5 = info.optString("md5", entry.hash).toUpperCase(Locale.ROOT);
         if (!md5.matches("[A-F0-9]{32}")) md5 = "";
@@ -267,6 +295,7 @@ final class HistoryCatalog {
         JSONObject data = root.optJSONObject("data");
         if (data == null) return new Page(Collections.emptyList(), null);
         String pkg = data.optString("packageName", packageName);
+        if (!packageName.equals(pkg)) throw new IOException("豌豆荚返回的包名不匹配");
         String displayName = data.optString("appName", pkg);
         JSONArray previous = data.optJSONArray("previousVersions");
         List<VersionEntry> items = new ArrayList<>();
@@ -375,7 +404,7 @@ final class HistoryCatalog {
         }
         try {
             int status = http.getResponseCode();
-            if (status != 200) throw new IOException("历史库返回 HTTP " + status);
+            if (status != 200) throw new NetworkErrors.HttpFailure(status);
             return readAll(http.getInputStream(), limit);
         } finally {
             http.disconnect();
@@ -385,8 +414,8 @@ final class HistoryCatalog {
     private static String httpPostJson(String endpoint, String body, String ua, int limit) throws IOException {
         HttpsURLConnection http = (HttpsURLConnection) Catalog.https(endpoint).openConnection();
         http.setInstanceFollowRedirects(false);
-        http.setConnectTimeout(10000);
-        http.setReadTimeout(20000);
+        http.setConnectTimeout(WDJ_CONNECT_TIMEOUT_MS);
+        http.setReadTimeout(WDJ_READ_TIMEOUT_MS);
         try {
             http.setRequestMethod("POST");
             http.setDoOutput(true);
@@ -396,7 +425,7 @@ final class HistoryCatalog {
             http.setFixedLengthStreamingMode(bytes.length);
             try (OutputStream out = http.getOutputStream()) { out.write(bytes); }
             int status = http.getResponseCode();
-            if (status != 200) throw new IOException("历史库返回 HTTP " + status);
+            if (status != 200) throw new NetworkErrors.HttpFailure(status);
             return readAll(http.getInputStream(), limit);
         } finally {
             http.disconnect();

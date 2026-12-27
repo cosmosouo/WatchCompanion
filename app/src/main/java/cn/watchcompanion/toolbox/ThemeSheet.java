@@ -26,9 +26,14 @@ final class ThemeSheet {
     private ThemeSheet() {}
 
     static void show(Host host) {
+        show(host, 0);
+    }
+
+    private static void show(Host host, int scrollY) {
         CompanionUi u = host.ui();
         ThemeConfig config = ThemeConfig.load(u.activity);
         UiOverlays.BottomSheet sheet = u.sheet(u.tr("主题自定义"));
+        sheet.restoreScrollY(scrollY);
 
         // Live preview card
         LinearLayout preview = u.controls.card(u.paper, u.border, DesignTokens.SPACE_3, DesignTokens.SPACE_3);
@@ -61,9 +66,7 @@ final class ThemeSheet {
             if (i > 0) u.insetRule(modeGroup, DesignTokens.SPACE_2);
             RadioButton radio = u.controls.styledRadioButton(modeLabels[i], config.mode == mode, () -> {
                 config.withMode(mode).save(u.activity);
-                sheet.dialog.dismiss();
-                host.onThemeChanged();
-                show(host);
+                reopen(host, sheet);
             });
             modeGroup.addView(radio, CompanionUi.MATCH, CompanionUi.WRAP);
         }
@@ -74,9 +77,7 @@ final class ThemeSheet {
         sheet.body.addView(amoledCard, CompanionUi.MATCH, CompanionUi.WRAP);
         Switch amoledSwitch = u.controls.styledSwitch(u.tr("AMOLED 纯黑"), config.amoledDark, (v, enabled) -> {
             config.withAmoledDark(enabled).save(u.activity);
-            sheet.dialog.dismiss();
-            host.onThemeChanged();
-            show(host);
+            reopen(host, sheet);
         });
         amoledCard.addView(amoledSwitch, CompanionUi.MATCH, CompanionUi.WRAP);
         amoledCard.addView(u.type("深色模式下将画布背景切换为 #000000 纯黑，减少 OLED 功耗。", 12, u.muted, 400));
@@ -94,9 +95,7 @@ final class ThemeSheet {
             if (i > 0) u.insetRule(sourceGroup, DesignTokens.SPACE_2);
             RadioButton radio = u.controls.styledRadioButton(sourceLabels[i], config.source == src, () -> {
                 config.withSource(src).save(u.activity);
-                sheet.dialog.dismiss();
-                host.onThemeChanged();
-                show(host);
+                reopen(host, sheet);
             });
             sourceGroup.addView(radio, CompanionUi.MATCH, CompanionUi.WRAP);
         }
@@ -126,9 +125,7 @@ final class ThemeSheet {
                     return;
                 }
                 config.withSource(ThemeConfig.ColorSource.CUSTOM).withSeedColor(parsed).save(u.activity);
-                sheet.dialog.dismiss();
-                host.onThemeChanged();
-                show(host);
+                reopen(host, sheet);
             });
             hexRow.addView(applyHex, CompanionUi.WRAP, CompanionUi.WRAP);
             u.gap(seedCard, DesignTokens.SPACE_1);
@@ -148,9 +145,7 @@ final class ThemeSheet {
                 if (i > 0) u.insetRule(paletteGroup, DesignTokens.SPACE_2);
                 RadioButton radio = u.controls.styledRadioButton(u.tr(style.labelZh), config.paletteStyle == style, () -> {
                     config.withPaletteStyle(style).save(u.activity);
-                    sheet.dialog.dismiss();
-                    host.onThemeChanged();
-                    show(host);
+                    reopen(host, sheet);
                 });
                 paletteGroup.addView(radio, CompanionUi.MATCH, CompanionUi.WRAP);
             }
@@ -166,9 +161,7 @@ final class ThemeSheet {
                 if (i > 0) u.insetRule(specGroup, DesignTokens.SPACE_2);
                 RadioButton radio = u.controls.styledRadioButton(u.tr(spec.labelZh), config.colorSpec == spec, () -> {
                     config.withColorSpec(spec).save(u.activity);
-                    sheet.dialog.dismiss();
-                    host.onThemeChanged();
-                    show(host);
+                    reopen(host, sheet);
                 });
                 specGroup.addView(radio, CompanionUi.MATCH, CompanionUi.WRAP);
             }
@@ -178,7 +171,14 @@ final class ThemeSheet {
             }
         }
 
-        host.showSheet(sheet, () -> show(host));
+        host.showSheet(sheet, () -> show(host, scrollY));
+    }
+
+    private static void reopen(Host host, UiOverlays.BottomSheet sheet) {
+        int scrollY = sheet.scrollY();
+        sheet.dialog.dismiss();
+        host.onThemeChanged();
+        show(host, scrollY);
     }
 
     private static void addSwatchRows(Host host, CompanionUi u, ThemeConfig config,
@@ -205,9 +205,7 @@ final class ThemeSheet {
                 }
                 u.controls.makeTappable(cell, Color.TRANSPARENT, DesignTokens.RADIUS_CONTROL, 0, false, false, () -> {
                     config.withSource(ThemeConfig.ColorSource.CUSTOM).withSeedColor(color).save(u.activity);
-                    sheet.dialog.dismiss();
-                    host.onThemeChanged();
-                    show(host);
+                    reopen(host, sheet);
                 });
                 LinearLayout.LayoutParams cellLp = new LinearLayout.LayoutParams(0, u.dp(DesignTokens.TOUCH_MIN), 1f);
                 row.addView(cell, cellLp);

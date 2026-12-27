@@ -7,8 +7,10 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.provider.Settings;
+import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.Switch;
+import android.widget.TextView;
 import cn.watchcompanion.toolbox.ui.DesignTokens;
 import cn.watchcompanion.toolbox.ui.UiChrome;
 import cn.watchcompanion.toolbox.ui.UiOverlays;
@@ -132,14 +134,14 @@ final class EditionCapabilities {
                 ? "检测到三星时钟，已自动回避冲突"
                 : (clockReady ? "小米时钟与手表插件作用域已就绪" : "需在 LSPosed 勾选小米时钟与手表插件");
         LinearLayout clockCard = startCategoryCard(activity, page, u,
-                "时钟与闹钟", clockSummary, WatchSyncFacade.CAT_CLOCK, clockCat, active && clockReady,
+                u.tr("时钟与闹钟"), clockSummary, WatchSyncFacade.CAT_CLOCK, clockCat, active && clockReady,
                 WatchSyncFacade.runtimeStatus(activity, "status_clock"));
         if (clockCat) {
             boolean alarmsOn = WatchSyncFacade.isFeatureEnabled(WatchSyncFacade.KEY_ALARMS, false);
-            addSyncToggle(activity, clockCard, u, WatchSyncFacade.KEY_ALARMS, "闹钟列表双向同步",
-                    "同步小米时钟闹钟到手表，支持在手表端开关与修改", false, active && clockReady);
-            addSyncToggle(activity, clockCard, u, WatchSyncFacade.KEY_RING, "闹钟响铃远程控制",
-                    "手机闹钟响铃时在手表端关闭或稍后提醒（需开启闹钟同步）", false, active && clockReady && alarmsOn);
+            addSyncToggle(activity, clockCard, u, WatchSyncFacade.KEY_ALARMS, u.tr("闹钟列表双向同步"),
+                    u.tr("同步小米时钟闹钟到手表，支持在手表端开关与修改"), false, active && clockReady);
+            addSyncToggle(activity, clockCard, u, WatchSyncFacade.KEY_RING, u.tr("闹钟响铃远程控制"),
+                    u.tr("手机闹钟响铃时在手表端关闭或稍后提醒（需开启闹钟同步）"), false, active && clockReady && alarmsOn);
             addSyncToggle(activity, clockCard, u, WatchSyncFacade.KEY_TIMERS, "计时器响铃控制",
                     "手表端同步接收并控制小米时钟计时器提醒", false, active && clockReady);
             addSyncToggle(activity, clockCard, u, WatchSyncFacade.KEY_BEDTIME, "起床闹钟同步",
@@ -279,24 +281,29 @@ final class EditionCapabilities {
 
         // 7. 手表相机控制（蓝牙 H.264 取景、拉起相机、远程快门与诊断探测）
         boolean camCat = WatchSyncFacade.isCategoryEnabled(WatchSyncFacade.CAT_CAMERA);
-        boolean camSupported = WatchSyncFacade.isCameraSupported(activity);
+        CameraBluetoothAccess cameraAccess = CameraBluetoothAccess.inspect(activity.apps());
+        boolean camSupported = cameraAccess != CameraBluetoothAccess.UNAVAILABLE;
         boolean camScoped = WatchSyncFacade.isCameraScoped();
-        boolean camNearby = WatchSyncFacade.cameraHasNearbyPermission(activity);
         boolean pluginNearby = WatchSyncFacade.pluginHasNearbyPermission(activity);
+        boolean previewReady = camScoped && cameraAccess.canPreview() && pluginNearby;
         boolean previewOn = WatchSyncFacade.isFeatureEnabled(WatchSyncFacade.KEY_CAMERA_PREVIEW, false);
         boolean probeOn = WatchSyncFacade.isFeatureEnabled(WatchSyncFacade.KEY_CAMERA_PROBE, false);
         String camPreviewRaw = WatchSyncFacade.runtimeStatus(activity, "status_camera_preview");
-        String camStatusPill = previewOn ? WatchSyncFacade.cameraPreviewStatusLabel(activity) : "";
+        String camStatusPill = previewOn && previewReady ? WatchSyncFacade.cameraPreviewStatusLabel(activity) : "";
+        String summary = cameraAccess.label;
+        if (cameraAccess.canPreview() && !camScoped) summary = "需在 LSPosed 勾选小米相机作用域";
+        else if (cameraAccess.canPreview() && !pluginNearby) summary = "手表插件未获「附近设备」权限";
         LinearLayout camCard = startCategoryCard(activity, page, u,
-                "手表相机控制",
-                !camSupported ? "仅支持小米原厂相机（com.android.camera）"
-                        : (!camScoped ? "需在 LSPosed 勾选小米相机作用域"
-                        : ((!camNearby || !pluginNearby) ? "蓝牙实时取景需为小米相机与手表插件授予「附近设备」权限" : "小米相机作用域与蓝牙权限已就绪")),
+                "手表相机控制", u.tr(summary),
                 WatchSyncFacade.CAT_CAMERA, camCat, active && watchReady, camStatusPill);
+        if (cameraAccess == CameraBluetoothAccess.MISSING || cameraAccess == CameraBluetoothAccess.BLOCKED) {
+            u.gap(camCard, DesignTokens.SPACE_2);
+            addCameraPermissionActions(activity, camCard, u, cameraAccess, null);
+        }
         if (camCat) {
             addSyncToggle(activity, camCard, u, WatchSyncFacade.KEY_CAMERA_PREVIEW, "蓝牙 H.264 实时取景推流",
                     "在手表三星相机控制器上实时预览小米相机取景画面",
-                    false, active && watchReady && camSupported && camScoped && camNearby && pluginNearby);
+                    false, active && watchReady && previewReady);
             addSyncToggle(activity, camCard, u, WatchSyncFacade.KEY_CAMERA_OPEN, "手表远程拉起小米相机",
                     "在手表端打开相机控制器时自动唤醒手机小米相机",
                     false, active && watchReady && camSupported);
@@ -315,12 +322,6 @@ final class EditionCapabilities {
                         activity.alert("后台拉起权限修复结果", report);
                     });
                 }), CompanionUi.MATCH, CompanionUi.WRAP);
-            }
-            if (!camNearby) {
-                u.gap(camCard, DesignTokens.SPACE_2);
-                u.linkRow(camCard, R.drawable.ic_sliders, "授予小米相机「附近设备」权限",
-                        "打开小米相机应用信息页并允许附近设备权限",
-                        () -> activity.openAppDetails("com.android.camera"));
             }
             if (!pluginNearby) {
                 u.gap(camCard, DesignTokens.SPACE_2);
@@ -405,8 +406,17 @@ final class EditionCapabilities {
                         : (!miReady ? "需在 LSPosed 勾选小米运动健康作用域" : "版本 " + miVersion + " · 作用域已就绪")),
                 () -> launchPackage(activity, "com.mi.health"));
         u.gap(miCard, DesignTokens.SPACE_2);
-        miCard.addView(u.controls.statusPill(WatchSyncFacade.watchConnectionLabel(activity), u.info, u.infoSoft),
-                CompanionUi.WRAP, CompanionUi.WRAP);
+        TextView connection = u.controls.statusPill("", u.info, u.infoSoft);
+        connection.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            private Runnable stop;
+            @Override public void onViewAttachedToWindow(View view) {
+                stop = WatchSyncFacade.observeWatchConnection(activity, connection::setText);
+            }
+            @Override public void onViewDetachedFromWindow(View view) {
+                stop.run();
+            }
+        });
+        miCard.addView(connection, CompanionUi.WRAP, CompanionUi.WRAP);
 
         addSyncToggle(activity, miCard, u, WatchSyncFacade.KEY_XIAOMI_HEALTH_INDICATOR, "顶部手表连接状态徽章",
                 "在小米运动健康主页显示 Galaxy Watch 实时连接状态", false, active && miReady);
@@ -424,23 +434,21 @@ final class EditionCapabilities {
             addMetricToggle(activity, miCard, u, "心率记录", WatchSyncFacade.METRIC_HEART_RATE, mask);
             addMetricToggle(activity, miCard, u, "睡眠分期", WatchSyncFacade.METRIC_SLEEP, mask);
             addMetricToggle(activity, miCard, u, "血氧饱和度", WatchSyncFacade.METRIC_OXYGEN, mask);
-            addMetricToggle(activity, miCard, u, "活动卡路里", WatchSyncFacade.METRIC_CALORIES, mask);
+            addMetricToggle(activity, miCard, u, "运动消耗（仅锻炼记录）", WatchSyncFacade.METRIC_CALORIES, mask);
             addMetricToggle(activity, miCard, u, "运动锻炼记录", WatchSyncFacade.METRIC_EXERCISE, mask);
             u.gap(miCard, DesignTokens.SPACE_2);
-            miCard.addView(u.controls.statusPill(WatchSyncFacade.healthSyncStatusLabel(activity), u.good, u.goodSoft),
-                    CompanionUi.WRAP, CompanionUi.WRAP);
+            addSyncStatus(miCard, u, WatchSyncFacade.healthSyncStatus(activity));
         }
 
         String scaleSummary = !miReady ? "需先就绪小米运动健康作用域"
-                : (!sHealthReady ? "需先就绪三星健康作用域" : "将小米体脂秤称重记录自动导入三星健康");
-        addSyncToggle(activity, miCard, u, WatchSyncFacade.KEY_SCALE_EXPORT, "小米体脂秤 → 三星健康导出",
+                : (!sHealthReady ? "需先就绪三星健康作用域" : "将本人绑定的体重秤或体脂秤记录导入三星健康");
+        addSyncToggle(activity, miCard, u, WatchSyncFacade.KEY_SCALE_EXPORT, "小米体重秤 / 体脂秤 → 三星健康",
                 scaleSummary, false, bridgeReady);
         if (bridgeReady && WatchSyncFacade.getRemoteBool(WatchSyncFacade.KEY_SCALE_EXPORT, false)) {
             addSyncToggle(activity, miCard, u, WatchSyncFacade.KEY_SCALE_COMPOSITION, "附带导出体脂成分数据",
-                    "同步体脂率、肌肉量、水分与基础代谢等体成分指标", true, true);
+                    "同步体脂率、脂肪量和骨骼肌量等已有数据；S200 仅同步体重", true, true);
             u.gap(miCard, DesignTokens.SPACE_2);
-            miCard.addView(u.controls.statusPill(WatchSyncFacade.scaleExportStatusLabel(activity), u.info, u.infoSoft),
-                    CompanionUi.WRAP, CompanionUi.WRAP);
+            addSyncStatus(miCard, u, WatchSyncFacade.scaleExportStatus(activity));
         }
 
         // 2. 三星健康深度增强与 SHM（阶段 5）
@@ -552,6 +560,17 @@ final class EditionCapabilities {
                 });
     }
 
+    private static void addSyncStatus(LinearLayout card, CompanionUi ui, WatchSyncFacade.SyncStatus status) {
+        TextView pill = switch (status.tone()) {
+            case WAITING -> ui.controls.statusPill(status.label(), ui.muted, ui.subtle);
+            case ACTIVE -> ui.controls.statusPill(status.label(), ui.info, ui.infoSoft);
+            case SUCCESS -> ui.controls.statusPill(status.label(), ui.good, ui.goodSoft);
+            case WARNING -> ui.controls.statusPill(status.label(), ui.warning, ui.warningSoft);
+            case ERROR -> ui.controls.statusPill(status.label(), ui.danger, ui.dangerSoft);
+        };
+        card.addView(pill, CompanionUi.WRAP, CompanionUi.WRAP);
+    }
+
     private static void addMetricToggle(MainActivity activity, LinearLayout card, CompanionUi u,
                                         String title, int metricBit, int currentMask) {
         u.gap(card, DesignTokens.SPACE_1);
@@ -606,7 +625,7 @@ final class EditionCapabilities {
         page.addView(pairingCard);
         boolean running = WatchSyncFacade.isPairingRunning();
         Set<String> managed = WatchSyncFacade.managedPackages();
-        pairingCard.addView(u.type("一键配置蓝牙/位置/通知权限、电池白名单、HyperOS 无限制、自启动与内存锁定，并在开机后自动恢复。", 13, u.muted, 400));
+        pairingCard.addView(u.type("为配套应用配置蓝牙、位置、通知和电池白名单。在 HyperOS 上还会设置自启动、后台启动、锁屏显示、无限制和内存锁定。开机恢复可单独关闭。", 13, u.muted, 400));
         if (!managed.isEmpty()) {
             u.gap(pairingCard, DesignTokens.SPACE_2);
             pairingCard.addView(u.controls.statusPill(
@@ -625,6 +644,21 @@ final class EditionCapabilities {
                 }), CompanionUi.MATCH, CompanionUi.WRAP);
 
         String lastSummary = WatchSyncFacade.lastPairingSummary();
+        if (!running && KeepAliveEngine.isXiaomiOrHyperOs(activity)) {
+            u.gap(pairingCard, DesignTokens.SPACE_2);
+            pairingCard.addView(u.controls.ghostButton("复查后台权限（只读）", R.drawable.ic_shield,
+                    () -> activity.refreshKeepAliveStatus(true)), CompanionUi.MATCH, CompanionUi.WRAP);
+            if (activity.apps().installed(WatchSyncFacade.WATCH7_PLUGIN) != null) {
+                u.gap(pairingCard, DesignTokens.SPACE_2);
+                pairingCard.addView(u.controls.ghostButton("仅修复 Watch7 后台设置", R.drawable.ic_sliders, () ->
+                        u.modal("修复 Watch7 Plugin 后台设置？",
+                                "仅对三星签名的 Watch7 插件使用 Root。尝试开启锁屏显示，并备份原省电策略后将「智能限制」改为「无限制」。无法确认的项目将跳过。不会重新配对或修改其他应用。"
+                                + "\n\n锁屏显示可在插件权限中关闭；省电策略可在后台保活页恢复。")
+                                .negative("取消", null)
+                                .positive("确认修复", () -> activity.runBackgroundRepair(WatchSyncFacade.WATCH7_PLUGIN,
+                                        () -> Watch7Background.repair(activity.apps()))).show()), CompanionUi.MATCH, CompanionUi.WRAP);
+            }
+        }
         if (!lastSummary.isEmpty()) {
             u.gap(pairingCard, DesignTokens.SPACE_2);
             pairingCard.addView(u.controls.ghostButton("查看上次配对报告", R.drawable.ic_file,
@@ -743,12 +777,44 @@ final class EditionCapabilities {
         activity.showSheet(sheet, () -> showDiagnosticSheet(activity, u));
     }
 
+    private static void addCameraPermissionActions(MainActivity activity, LinearLayout card, CompanionUi ui,
+                                                   CameraBluetoothAccess access, UiOverlays.BottomSheet guide) {
+        if (access == CameraBluetoothAccess.MISSING) {
+            card.addView(ui.button(ui.tr("一键修复小米相机蓝牙权限"), R.drawable.ic_shield, true, () ->
+                    ui.modal(ui.tr("允许小米相机连接蓝牙？"),
+                            ui.tr("仅通过 Root 为当前用户的小米原厂相机授予蓝牙连接权限，用于手表实时取景。不会授予扫描、广播权限或修改手表插件。"))
+                            .negative(ui.tr("取消"), null)
+                            .positive(ui.tr("确认修复"), () -> {
+                                if (guide != null) guide.dialog.dismiss();
+                                activity.runAppRepair(CameraBluetoothAccess.PACKAGE, "正在复查小米相机蓝牙权限…",
+                                        "小米相机蓝牙权限", () -> CameraBluetoothAccess.repair(activity.apps()));
+                            }).show()), CompanionUi.MATCH, CompanionUi.WRAP);
+            ui.gap(card, DesignTokens.SPACE_2);
+        }
+        ui.linkRow(card, R.drawable.ic_sliders, ui.tr("小米相机权限"),
+                ui.tr(guide == null ? "在系统设置中检查「附近设备」" : access.label), () -> {
+                    if (guide != null) guide.dialog.dismiss();
+                    activity.openAppDetails(CameraBluetoothAccess.PACKAGE);
+                });
+    }
+
     private static void showWatchCameraGuideSheet(MainActivity activity, CompanionUi u, String watchPlugin) {
         UiOverlays.BottomSheet sheet = u.sheet("如何开启手表「相机控制器」");
 
+        u.section(sheet.body, "检查附近设备权限");
+        LinearLayout permCard = u.controls.surfaceCard(DesignTokens.SPACE_4, DesignTokens.SPACE_3);
+        sheet.body.addView(permCard, CompanionUi.MATCH, CompanionUi.WRAP);
+        addCameraPermissionActions(activity, permCard, u, CameraBluetoothAccess.inspect(activity.apps()), sheet);
+        u.insetRule(permCard, DesignTokens.SPACE_1);
+        String pluginPkg = resolveInstalledPackage(activity, watchPlugin, Catalog.WEAR);
+        u.linkRow(permCard, R.drawable.ic_plugin, "Galaxy Watch 插件权限",
+                "打开 Galaxy Watch 插件应用信息，确认已允许「附近的设备」权限。",
+                () -> activity.openAppDetails(pluginPkg));
+
+        u.gap(sheet.body, DesignTokens.SPACE_4);
         LinearLayout noticeCard = u.controls.card(u.warningSoft, u.border, DesignTokens.SPACE_4, DesignTokens.SPACE_3);
         sheet.body.addView(noticeCard, CompanionUi.MATCH, CompanionUi.WRAP);
-        noticeCard.addView(u.type("需重置手表后重新配对才能恢复", 15, u.warning, 650));
+        noticeCard.addView(u.type("仅在控制器被停用时，需重置手表后重新配对才能恢复", 15, u.warning, 650));
         u.gap(noticeCard, DesignTokens.SPACE_1);
         noticeCard.addView(u.type(
                 "若手表在未启用「星表互联 Root」时完成了首次配对，手表插件会向手表发送禁用指令，将平台签名的「相机控制器」整个系统应用永久停用。"
@@ -775,18 +841,6 @@ final class EditionCapabilities {
         u.linkRow(stepsCard, R.drawable.ic_watch, "打开 Galaxy Wearable",
                 "前往备份手表数据、重置或重新配对",
                 () -> launchPackage(activity, Catalog.WEAR));
-
-        u.section(sheet.body, "检查附近设备权限");
-        LinearLayout permCard = u.controls.surfaceCard(DesignTokens.SPACE_4, DesignTokens.SPACE_2);
-        sheet.body.addView(permCard, CompanionUi.MATCH, CompanionUi.WRAP);
-        u.linkRow(permCard, R.drawable.ic_sliders, "小米相机权限",
-                "打开小米相机应用信息，确认已允许「附近的设备」权限。",
-                () -> activity.openAppDetails("com.android.camera"));
-        u.insetRule(permCard, DesignTokens.SPACE_1);
-        String pluginPkg = resolveInstalledPackage(activity, watchPlugin, Catalog.WEAR);
-        u.linkRow(permCard, R.drawable.ic_plugin, "Galaxy Watch 插件权限",
-                "打开 Galaxy Watch 插件应用信息，确认已允许「附近的设备」权限。",
-                () -> activity.openAppDetails(pluginPkg));
 
         activity.showSheet(sheet, () -> showWatchCameraGuideSheet(activity, u, watchPlugin));
     }

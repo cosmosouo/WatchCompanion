@@ -24,6 +24,8 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowApplicationPackageManager;
+import org.robolectric.util.ReflectionHelpers;
+import rikka.shizuku.Shizuku;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -57,6 +59,37 @@ public class NotificationListenerAccessTest {
                 new String[]{"/system/bin/cmd", "notification", "disallow_listener", listener.flattenToString(), "10"},
                 PermissionService.notificationListenerArgs(listener, "10", false)
         );
+    }
+
+    @Test
+    public void shizukuDisconnectUnlocksUiAndOldResultCannotCompleteRetry() {
+        ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup();
+        MainActivity activity = controller.get();
+        Shizuku.OnBinderDeadListener lost = ReflectionHelpers.getField(activity, "binderLost");
+        Shizuku.OnRequestPermissionResultListener result = ReflectionHelpers.getField(activity, "permissionResult");
+        int first = ReflectionHelpers.callInstanceMethod(activity, "beginAuthWait");
+        assertFalse(ReflectionHelpers.callInstanceMethod(activity, "free"));
+        lost.onBinderDead();
+        shadowOf(Looper.getMainLooper()).idle();
+        assertTrue(ReflectionHelpers.callInstanceMethod(activity, "free"));
+        int second = ReflectionHelpers.callInstanceMethod(activity, "beginAuthWait");
+        result.onRequestPermissionResult(first, android.content.pm.PackageManager.PERMISSION_GRANTED);
+        shadowOf(Looper.getMainLooper()).idle();
+        assertFalse(ReflectionHelpers.callInstanceMethod(activity, "free"));
+        result.onRequestPermissionResult(second, android.content.pm.PackageManager.PERMISSION_DENIED);
+        shadowOf(Looper.getMainLooper()).idle();
+        assertTrue(ReflectionHelpers.callInstanceMethod(activity, "free"));
+        controller.pause().stop().destroy();
+    }
+
+    @Test
+    public void shizukuMissingResultTimesOut() {
+        ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup();
+        MainActivity activity = controller.get();
+        ReflectionHelpers.callInstanceMethod(activity, "beginAuthWait");
+        shadowOf(Looper.getMainLooper()).idleFor(61, java.util.concurrent.TimeUnit.SECONDS);
+        assertTrue(ReflectionHelpers.callInstanceMethod(activity, "free"));
+        controller.pause().stop().destroy();
     }
 
     @Test

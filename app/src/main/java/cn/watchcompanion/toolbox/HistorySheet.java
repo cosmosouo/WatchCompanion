@@ -28,26 +28,125 @@ final class HistorySheet {
         void note(String message);
     }
 
-    private HistorySheet() {}
+    private final Host host;
+    private final String id;
+    private HistoryCatalog.Source source;
+    private boolean usingFallback;
+    private final List<HistoryCatalog.VersionEntry> accumulated = new ArrayList<>();
+    private UiOverlays.BottomSheet current;
+    private Integer nextOffset = 0;
+    private boolean loading;
+    private String errorMessage;
 
-    static void show(Host host, String id, HistoryCatalog.Source source) {
-        showPage(host, id, source == null ? HistoryCatalog.Source.saved(host.ui().activity) : source, new ArrayList<>(), 0, true, null);
+    private HistorySheet(Host host, String id, HistoryCatalog.Source source) {
+        this.host = host;
+        this.id = id;
+        HistoryCatalog.Source preferred = source == null ? HistoryCatalog.Source.saved(host.ui().activity) : source;
+        this.source = preferred.forPackage(id);
+        if (this.source == preferred) HistoryCatalog.Source.save(host.ui().activity, this.source);
     }
 
-    private static void showPage(Host host, String id, HistoryCatalog.Source source,
-                                 List<HistoryCatalog.VersionEntry> accumulated, Integer nextOffset,
-                                 boolean loading, String errorMessage) {
+    static void show(Host host, String id, HistoryCatalog.Source source) {
+        HistorySheet sheet = new HistorySheet(host, id, source);
+        if (sheet.source == HistoryCatalog.Source.APKMIRROR) host.openApkMirror(id);
+        else sheet.loadNext();
+    }
+
+    private void loadNext() {
+        if (loading || nextOffset == null) return;
+        int offset = nextOffset;
+        HistoryCatalog.Source selected = source;
+        loading = true;
+        errorMessage = null;
+        redraw();
+        host.workers().execute(() -> {
+            try {
+                HistoryCatalog.Page page = HistoryCatalog.fetch(id, selected, offset);
+                host.uiPost(() -> {
+                    if (!accepts(selected)) return;
+                    Integer next = page.nextOffset != null && page.nextOffset > offset ? page.nextOffset : null;
+                    if (page.items.isEmpty() && next == null && automaticFallback(offset)) {
+                        loadFallback();
+                        return;
+                    }
+                    int previousSize = accumulated.size();
+                    for (HistoryCatalog.VersionEntry item : page.items) {
+                        if (item.source == HistoryCatalog.Source.APTOIDE && accumulated.stream()
+                                .anyMatch(existing -> existing.versionCode == item.versionCode)) continue;
+                        accumulated.add(item);
+                    }
+                    nextOffset = next;
+                    if (previousSize == accumulated.size() && !page.items.isEmpty()) nextOffset = null;
+                    loading = false;
+                    redraw();
+                });
+            } catch (Exception failure) {
+                host.uiPost(() -> {
+                    if (!accepts(selected)) return;
+                    if (automaticFallback(offset) && (failure instanceof java.io.IOException || failure instanceof org.json.JSONException)) {
+                        loadFallback();
+                        return;
+                    }
+                    errorMessage = NetworkErrors.message(failure, host.ui().language);
+                    if (selected == HistoryCatalog.Source.WANDOUJIA && failure instanceof java.net.SocketTimeoutException) {
+                        errorMessage = host.ui().tr("豌豆荚响应超时，可重试或切换来源");
+                    }
+                    loading = false;
+                    redraw();
+                });
+            }
+        });
+    }
+
+    private boolean accepts(HistoryCatalog.Source selected) {
+        return loading && source == selected && current.dialog.isShowing();
+    }
+
+    private boolean automaticFallback(int offset) {
+        return offset == 0 && canUseFallback() && host.apps().prefs.getBoolean(AptoideStore.AUTO, false);
+    }
+
+    private boolean canUseFallback() {
+        return accumulated.isEmpty() && source != HistoryCatalog.Source.APTOIDE && AptoideStore.supports(id);
+    }
+
+    private boolean offerFallback() {
+        if (!canUseFallback()) return false;
+        if (nextOffset == null) return !loading;
+        if (nextOffset != 0) return false;
+        return loading ? source == HistoryCatalog.Source.WANDOUJIA : errorMessage != null;
+    }
+
+    private void loadFallback() {
+        usingFallback = true;
+        source = HistoryCatalog.Source.APTOIDE;
+        nextOffset = 0;
+        loading = false;
+        loadNext();
+    }
+
+    private void redraw() {
+        int scrollY = current == null ? 0 : current.scrollY();
+        if (current != null && current.dialog.isShowing()) current.dialog.dismiss();
         CompanionUi u = host.ui();
-        HistoryCatalog.Source.save(u.activity, source);
         UiOverlays.BottomSheet sheet = u.sheet(host.apps().title(id) + " · " + u.tr("历史版本回退"));
+        current = sheet;
+        sheet.restoreScrollY(scrollY);
 
         // Top source switcher segmented row
-        LinearLayout switcher = u.row();
+        LinearLayout switcher = u.column();
         switcher.setBackground(u.shape(u.subtle, DesignTokens.RADIUS_CONTROL, u.border));
         u.controls.pad(switcher, DesignTokens.SPACE_1, DesignTokens.SPACE_1);
         sheet.body.addView(switcher, CompanionUi.MATCH, CompanionUi.WRAP);
+        LinearLayout choices = u.row();
+        switcher.addView(choices, CompanionUi.MATCH, CompanionUi.WRAP);
         for (HistoryCatalog.Source option : HistoryCatalog.Source.values()) {
             if (option == HistoryCatalog.Source.APKMIRROR && !Catalog.listed(id)) continue;
+            if (option == HistoryCatalog.Source.APTOIDE) {
+                if (!AptoideStore.supports(id)) continue;
+                choices = u.row();
+                switcher.addView(choices, CompanionUi.MATCH, CompanionUi.WRAP);
+            }
             boolean active = option == source;
             TextView chip = u.type(u.tr(option.label), 12, active ? u.accent : u.muted, active ? 650 : 500);
             chip.setGravity(Gravity.CENTER);
@@ -55,6 +154,7 @@ final class HistorySheet {
             u.controls.pad(chip, DesignTokens.SPACE_2, DesignTokens.SPACE_2);
             u.controls.makeTappable(chip, active ? u.surface : Color.TRANSPARENT, DesignTokens.RADIUS_BADGE,
                     active ? u.border : 0, false, false, () -> {
+                        if (!sheet.dialog.isShowing() || (active && (loading || usingFallback))) return;
                         sheet.dialog.dismiss();
                         if (option == HistoryCatalog.Source.APKMIRROR) {
                             host.openApkMirror(id);
@@ -62,9 +162,13 @@ final class HistorySheet {
                             show(host, id, option);
                         }
                     });
-            u.weight(switcher, chip);
+            u.weight(choices, chip);
         }
         u.gap(sheet.body, DesignTokens.SPACE_3);
+        if (usingFallback) {
+            sheet.body.addView(u.type(u.tr("已临时切换至 Aptoide，首选来源不变"), 12, u.muted, 400));
+            u.gap(sheet.body, DesignTokens.SPACE_2);
+        }
 
         PackageInfo local = host.apps().installed(id);
         long installedCode = local == null ? -1L : local.getLongVersionCode();
@@ -74,20 +178,7 @@ final class HistorySheet {
             u.gap(sheet.body, DesignTokens.SPACE_2);
         }
 
-        if (errorMessage != null && !errorMessage.isEmpty()) {
-            sheet.body.addView(u.controls.inlineAlert(errorMessage, u.warning, u.warningSoft), CompanionUi.MATCH, CompanionUi.WRAP);
-            u.gap(sheet.body, DesignTokens.SPACE_3);
-            Button retry = u.button(u.tr("重试"), R.drawable.ic_update, true, () -> {
-                sheet.dialog.dismiss();
-                show(host, id, source);
-            });
-            sheet.body.addView(retry, CompanionUi.WRAP, CompanionUi.WRAP);
-        } else if (loading && accumulated.isEmpty()) {
-            sheet.body.addView(u.controls.loadingBanner(u.tr("正在加载历史版本…"), null).root, CompanionUi.MATCH, CompanionUi.WRAP);
-        } else if (accumulated.isEmpty()) {
-            sheet.body.addView(u.controls.inlineAlert(u.tr("暂无历史版本记录") + "，可切换上方版本来源重试。", u.muted, u.subtle),
-                    CompanionUi.MATCH, CompanionUi.WRAP);
-        } else {
+        if (!accumulated.isEmpty()) {
             LinearLayout listCard = u.controls.card(u.subtle, 0, DesignTokens.SPACE_1, DesignTokens.SPACE_1);
             sheet.body.addView(listCard, CompanionUi.MATCH, CompanionUi.WRAP);
             SimpleDateFormat dateFmt = new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT);
@@ -131,51 +222,43 @@ final class HistorySheet {
                     sheet.dialog.dismiss();
                     try {
                         Catalog.Release release = HistoryCatalog.toRelease(entry);
-                        host.downloadHistorical(id, release, source.label);
+                        host.downloadHistorical(id, release, entry.source.label);
                     } catch (Exception e) {
-                        host.note(e.getMessage() == null ? "无法解析历史版本下载链接" : e.getMessage());
+                        host.note(NetworkErrors.message(e, u.language));
                     }
                 });
                 listCard.addView(row, CompanionUi.MATCH, CompanionUi.WRAP);
             }
-            if (nextOffset != null) {
+            u.gap(sheet.body, DesignTokens.SPACE_3);
+        }
+
+        if (loading) {
+            sheet.body.addView(u.controls.loadingBanner(u.tr("正在加载历史版本…"), null).root, CompanionUi.MATCH, CompanionUi.WRAP);
+        } else if (nextOffset != null) {
+            boolean retry = errorMessage != null;
+            if (retry) {
+                sheet.body.addView(u.controls.inlineAlert(errorMessage, u.warning, u.warningSoft), CompanionUi.MATCH, CompanionUi.WRAP);
                 u.gap(sheet.body, DesignTokens.SPACE_3);
-                Button more = u.button(u.tr("加载更多历史版本"), R.drawable.ic_history, false, () -> {
-                    sheet.dialog.dismiss();
-                    showPage(host, id, source, accumulated, nextOffset, true, null);
-                });
-                sheet.body.addView(more, CompanionUi.MATCH, CompanionUi.WRAP);
             }
+            Button more = u.button(u.tr(retry ? "重试" : "加载更多历史版本"),
+                    retry ? R.drawable.ic_update : R.drawable.ic_history, retry, () -> {
+                        if (sheet.dialog.isShowing()) loadNext();
+                    });
+            sheet.body.addView(more, CompanionUi.MATCH, CompanionUi.WRAP);
+        } else if (accumulated.isEmpty()) {
+            sheet.body.addView(u.controls.inlineAlert(u.tr("暂无历史版本记录，可切换上方来源重试。"), u.muted, u.subtle),
+                    CompanionUi.MATCH, CompanionUi.WRAP);
+        }
+        if (offerFallback()) {
+            u.gap(sheet.body, DesignTokens.SPACE_2);
+            sheet.body.addView(u.button(u.tr("仅本次使用 Aptoide"), R.drawable.ic_history, !loading && errorMessage == null, () -> {
+                if (sheet.dialog.isShowing() && canUseFallback()) loadFallback();
+            }), CompanionUi.MATCH, CompanionUi.WRAP);
         }
 
         u.gap(sheet.body, DesignTokens.SPACE_3);
         sheet.body.addView(u.type("回退到更低版本时仍强制核验包名与发布者签名；若使用系统标准安装器降级，Android 可能需要先卸载新版，或切换 Shizuku / Dhizuku / Root 安装器。", 12, u.muted, 400));
 
-        host.showSheet(sheet, () -> showPage(host, id, source, accumulated, nextOffset, false, errorMessage));
-
-        if (loading) {
-            final int offsetToLoad = nextOffset == null ? 0 : nextOffset;
-            host.workers().execute(() -> {
-                try {
-                    HistoryCatalog.Page page = HistoryCatalog.fetch(id, source, offsetToLoad);
-                    List<HistoryCatalog.VersionEntry> merged = new ArrayList<>(accumulated);
-                    merged.addAll(page.items);
-                    host.uiPost(() -> {
-                        if (sheet.dialog.isShowing()) {
-                            sheet.dialog.dismiss();
-                            showPage(host, id, source, merged, page.nextOffset, false, null);
-                        }
-                    });
-                } catch (Exception e) {
-                    String msg = e.getMessage() == null ? "历史版本加载失败" : e.getMessage();
-                    host.uiPost(() -> {
-                        if (sheet.dialog.isShowing()) {
-                            sheet.dialog.dismiss();
-                            showPage(host, id, source, accumulated, nextOffset, false, msg);
-                        }
-                    });
-                }
-            });
-        }
+        host.showSheet(sheet, this::redraw);
     }
 }

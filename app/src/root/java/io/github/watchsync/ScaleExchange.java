@@ -26,6 +26,10 @@ final class ScaleExchange {
     private final Map<String, Entry> pending = new LinkedHashMap<>();
     private final LinkedHashMap<String, ScaleSample> settled = new LinkedHashMap<>();
     private String registry;
+    private String sourceIssue;
+    private boolean s200;
+    private long sourceIssueUntil;
+    private long targetNotReadyUntil;
     private long generation = ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE / 2);
     private long revision;
     private long lastSourceSignal = -1;
@@ -50,16 +54,54 @@ final class ScaleExchange {
         var edit = preferences.edit().putInt(MASK, mask);
         if (authorize || revoke) session.editApproval(edit, authorize && !revoke);
         boolean saved = edit.commit();
-        if (saved && (authorize || revoke)) session.configureApproval(authorize && !revoke);
+        if (saved && (authorize || revoke)) {
+            session.configureApproval(authorize && !revoke);
+            registry = null;
+            sourceIssue = null;
+            s200 = false;
+            targetNotReadyUntil = 0;
+        }
         enabledMask = saved ? mask : 0;
         reset();
-        if (enabled()) wakeSource.run();
+        if (enabled()) {
+            wakeSource.run();
+            if (authorize) wakeTarget.run();
+        }
         return saved;
     }
 
-    synchronized void updateSession(boolean reading, String identity, String devices) {
-        if (reading && (devices == null || !devices.matches("[0-9a-f]{64}"))) identity = null;
-        boolean changed = session.record(reading, identity, SystemClock.elapsedRealtime());
+    synchronized void updateSession(boolean reading, String identity, String devices, boolean serviceUnavailable) {
+        updateSession(reading, identity, devices, serviceUnavailable, null, false);
+    }
+
+    synchronized void updateSession(boolean reading, String identity, String devices, boolean serviceUnavailable,
+            String scaleIssue, boolean hasS200) {
+        long now = SystemClock.elapsedRealtime();
+        if (reading) {
+            sourceIssue = null;
+            s200 = false;
+            if (serviceUnavailable || !HealthSession.validIdentity(devices) || !HealthSession.validIdentity(identity)) {
+                if (HealthSession.validIdentity(identity)) {
+                    sourceIssue = serviceUnavailable ? "registry_unavailable" : switch (scaleIssue == null ? "" : scaleIssue) {
+                        case "scale_not_owner", "scale_inactive", "scale_invalid_id", "scale_model_unknown" -> scaleIssue;
+                        default -> "scale_missing";
+                    };
+                    sourceIssueUntil = now + HealthSession.LEASE;
+                }
+                devices = null;
+                identity = null;
+            } else {
+                s200 = hasS200;
+                if ("scale_read_error".equals(scaleIssue)) {
+                    sourceIssue = scaleIssue;
+                    sourceIssueUntil = now + HealthSession.LEASE;
+                }
+            }
+        } else {
+            targetNotReadyUntil = serviceUnavailable && HealthSession.validIdentity(identity) ? now + HealthSession.LEASE : 0;
+            if (serviceUnavailable) identity = null;
+        }
+        boolean changed = session.record(reading, identity, now);
         if (reading && !Objects.equals(registry, devices)) {
             registry = devices;
             changed = true;
@@ -82,7 +124,7 @@ final class ScaleExchange {
     }
 
     synchronized Bundle sourceOptions(String owner, String devices) {
-        if (!session.matches(true, owner, SystemClock.elapsedRealtime()) || !Objects.equals(registry, devices)) {
+        if (!enabled() || !session.matches(true, owner, SystemClock.elapsedRealtime()) || !Objects.equals(registry, devices)) {
             return Bundle.EMPTY;
         }
         var result = new Bundle();
@@ -108,7 +150,11 @@ final class ScaleExchange {
             if (row == null || row.time() < wall - HISTORY_SECONDS || row.time() > wall + 60) continue;
             if ((mask() & COMPOSITION) == 0) row = row.weightOnly();
             var previous = pending.get(row.id());
-            if (received.contains(row.id() + ":" + row.time()) || row.equals(settled.get(row.id()))
+            if (received.contains(row.id() + ":" + row.time())) {
+                if (status.equals("waiting") && pending.isEmpty()) status = "previously_imported";
+                continue;
+            }
+            if (row.equals(settled.get(row.id()))
                     || previous != null && row.equals(previous.value())) continue;
             if (pending.size() >= MAX_RECORDS && previous == null) continue;
             pending.put(row.id(), new Entry(row, ++revision, elapsed + TTL, 0, elapsed));
@@ -177,17 +223,32 @@ final class ScaleExchange {
         if (disposition.equals("inserted")) added++;
         if (disposition.equals("conflict")) conflicts++;
         status = pending.isEmpty() ? (failed == 0 ? "written" : "destination_error") : "pending";
+        if (pending.isEmpty()) {
+            DiagnosticLog.health("scale_result", "added=" + added + ", conflicts=" + conflicts + ", failed=" + failed);
+        }
     }
 
     synchronized Bundle status() {
         discardExpired(SystemClock.elapsedRealtime());
         var result = new Bundle();
         long now = SystemClock.elapsedRealtime();
-        result.putString("status", enabled() && !session.approves(now) ? session.waiting(now) : status);
+        result.putString("status", enabled() ? syncState(now) : status);
+        result.putBoolean("s200", enabled() && s200 && session.current(true, now));
         result.putInt("added", added);
         result.putInt("conflicts", conflicts);
         result.putInt("failed", failed);
         return result;
+    }
+
+    private String syncState(long now) {
+        if (sourceIssue != null && now < sourceIssueUntil) return sourceIssue;
+        if (now < targetNotReadyUntil) return "samsung_not_ready";
+        boolean source = session.current(true, now);
+        boolean target = session.current(false, now);
+        if (!source && !target) return "account_unavailable";
+        if (!source) return "xiaomi_unavailable";
+        if (!target) return "samsung_unavailable";
+        return session.approves(now) ? status : session.waiting(now);
     }
 
     private void discardExpired(long now) {

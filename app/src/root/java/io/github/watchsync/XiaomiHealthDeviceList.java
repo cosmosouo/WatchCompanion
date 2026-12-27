@@ -59,9 +59,9 @@ final class XiaomiHealthDeviceList {
         return dids.size();
     }
 
-    static void install(WatchModule module, Context app, ClassLoader loader) {
+    static void install(WatchModule module, Context app, ClassLoader loader, XiaomiScaleSource scales) {
         WatchModule.safely("Xiaomi Health manager device list", () -> installManagerList(module, app, loader));
-        WatchModule.safely("Xiaomi Health other devices tab", () -> installOtherDeviceTab(module, app, loader));
+        WatchModule.safely("Xiaomi Health other devices tab", () -> installOtherDeviceTab(module, app, loader, scales));
         WatchModule.safely("Xiaomi Health wearable device page", () -> installWearablePage(module, app, loader));
     }
 
@@ -69,7 +69,7 @@ final class XiaomiHealthDeviceList {
         Bundle battery = null;
         Bundle link = null;
         try {
-            battery = SyncProvider.call(app, "get_watch_battery", null, null);
+            battery = SyncProvider.call(app, "get_watch_battery", WatchDeviceImage.REQUEST, null);
         } catch (RuntimeException ignored) { }
         try {
             link = SyncProvider.call(app, "health_connection", null, null);
@@ -165,7 +165,7 @@ final class XiaomiHealthDeviceList {
         }
     }
 
-    private static void installOtherDeviceTab(WatchModule module, Context app, ClassLoader loader)
+    private static void installOtherDeviceTab(WatchModule module, Context app, ClassLoader loader, XiaomiScaleSource scales)
             throws ReflectiveOperationException {
         Class<?> fragmentClass = Reflect.type(loader,
             "com.xiaomi.fitness.eco.device.manager.ui.tab.OtherDeviceTabFragmentV4");
@@ -191,7 +191,7 @@ final class XiaomiHealthDeviceList {
                 Object result = chain.proceed();
                 WatchModule.safely("inject watch into OtherDeviceTabV4ViewModel coroutine", () -> {
                     Object vm = Reflect.get(chain.getThisObject(), "this$0");
-                    if (vm != null) injectWatchIntoOtherTab(app, vm, ecoDetailClass);
+                    if (vm != null) injectWatchIntoOtherTab(app, vm, ecoDetailClass, scales);
                 });
                 return result;
             });
@@ -202,7 +202,7 @@ final class XiaomiHealthDeviceList {
             module.hook(Reflect.method(vmClass, "updateDeviceItemsOnMain")).intercept(chain -> {
                 Object result = chain.proceed();
                 WatchModule.safely("inject watch into OtherDeviceTabV4ViewModel", () ->
-                    injectWatchIntoOtherTab(app, chain.getThisObject(), ecoDetailClass));
+                    injectWatchIntoOtherTab(app, chain.getThisObject(), ecoDetailClass, scales));
                 return result;
             });
         }
@@ -243,11 +243,12 @@ final class XiaomiHealthDeviceList {
         }
     }
 
-    private static void injectWatchIntoOtherTab(Context app, Object vm, Class<?> ecoDetailClass)
+    private static void injectWatchIntoOtherTab(Context app, Object vm, Class<?> ecoDetailClass, XiaomiScaleSource scales)
             throws ReflectiveOperationException {
         WatchDeviceState state = queryState(app);
         Object itemsObj = Reflect.invoke(vm, "getItems", new Class<?>[0]);
         if (!(itemsObj instanceof List<?> rawList)) return;
+        if (scales != null) WatchModule.safely("refresh scale bindings", () -> scales.devicePage(rawList));
         @SuppressWarnings("unchecked")
         List<Object> items = (List<Object>) rawList;
         removeSynthetic(items);
@@ -353,12 +354,17 @@ final class XiaomiHealthDeviceList {
         return level + "%";
     }
 
+    static void setDeviceIdentity(Object detail, WatchDeviceState state)
+            throws ReflectiveOperationException {
+        Reflect.invoke(detail, "setDid", new Class<?>[]{String.class}, WATCH_DID);
+        Reflect.invoke(detail, "setName", new Class<?>[]{String.class}, state.name());
+        Reflect.invoke(detail, "setIcon", new Class<?>[]{String.class}, WatchDeviceImage.uriFor(state.name()).toString());
+    }
+
     private static Object buildDeviceDetail(Class<?> detailClass, Class<?> batteryClass, WatchDeviceState state)
             throws ReflectiveOperationException {
         Object detail = detailClass.getDeclaredConstructor().newInstance();
-        Reflect.invoke(detail, "setDid", new Class<?>[]{String.class}, WATCH_DID);
-        Reflect.invoke(detail, "setName", new Class<?>[]{String.class}, state.name());
-        Reflect.invoke(detail, "setIcon", new Class<?>[]{String.class}, "");
+        setDeviceIdentity(detail, state);
         Reflect.invoke(detail, "setConnecting", new Class<?>[]{boolean.class}, false);
         Reflect.invoke(detail, "setConnectStatus", new Class<?>[]{int.class},
             state.connected() ? CONNECT_STATUS_CONNECTED : CONNECT_STATUS_DISCONNECTED);
@@ -376,10 +382,8 @@ final class XiaomiHealthDeviceList {
     private static Object buildEcoDeviceDetail(Class<?> ecoDetailClass, WatchDeviceState state)
             throws ReflectiveOperationException {
         Object detail = ecoDetailClass.getDeclaredConstructor().newInstance();
-        Reflect.invoke(detail, "setDid", new Class<?>[]{String.class}, WATCH_DID);
-        Reflect.invoke(detail, "setName", new Class<?>[]{String.class}, state.name());
+        setDeviceIdentity(detail, state);
         Reflect.invoke(detail, "setModel", new Class<?>[]{String.class}, WATCH_MODEL);
-        Reflect.invoke(detail, "setIcon", new Class<?>[]{String.class}, "");
         Reflect.invoke(detail, "setConnecting", new Class<?>[]{boolean.class}, false);
         Reflect.invoke(detail, "setConnectStatus", new Class<?>[]{int.class},
             state.connected() ? ECO_CONNECT_STATUS_CONNECTED : CONNECT_STATUS_DISCONNECTED);

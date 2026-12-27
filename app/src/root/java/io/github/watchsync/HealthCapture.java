@@ -9,13 +9,18 @@ import java.util.Set;
 
 final class HealthCapture {
     static final int PAGE_SIZE = 24;
+    static final int HISTORY_DAYS = 7;
     private static final long DAY = 86_400;
-    private static final int MAX_ROWS = 25_000;
+    static final int MAX_ROWS = 25_000;
     private final int selected;
     private final long now;
     private final List<Row> rows = new ArrayList<>();
     private final Set<Key> known = new HashSet<>();
-    private record Key(Metric metric, long time) { }
+    record Key(Metric metric, long time) {
+        Key(Row row) {
+            this(row.metric(), row.metric() == Metric.SLEEP ? row.end() : row.time());
+        }
+    }
 
     HealthCapture(int selected, long now) {
         this.selected = selected;
@@ -27,7 +32,7 @@ final class HealthCapture {
         Set<Key> next = new HashSet<>();
         for (Row row : page) {
             if (!valid(row)) return false;
-            Key key = new Key(row.metric(), row.metric() == Metric.SLEEP ? row.end() : row.time());
+            Key key = new Key(row);
             if (known.contains(key) || !next.add(key)) return false;
         }
         known.addAll(next);
@@ -38,7 +43,7 @@ final class HealthCapture {
     List<Row> complete(int count) { return count == rows.size() ? List.copyOf(rows) : null; }
 
     private boolean valid(Row row) {
-        if ((selected & row.metric().bit()) == 0 || row.time() < now - 7 * DAY || row.time() <= 0
+        if ((selected & row.metric().bit()) == 0 || row.time() < now - HISTORY_DAYS * DAY || row.time() <= 0
                 || row.end() < row.time() || row.end() > now || row.end() - row.time() > DAY
                 || !HealthSamples.validOffset(row.offset()) || !Double.isFinite(row.value())) return false;
         if (row.metric() != Metric.SLEEP && !row.stages().isEmpty()) return false;
@@ -50,10 +55,7 @@ final class HealthCapture {
             case OXYGEN -> point && value >= 1 && value <= 100;
             case SLEEP -> value == 0 && HealthSamples.sleep(row.time(), row.end(), row.offset(), row.stages()) != null;
             case CALORIES -> !point && value > 0 && value <= 20_000;
-            case EXERCISE -> !point && whole(value) && switch ((int) value) {
-                case 1, 2, 6, 15 -> true;
-                default -> false;
-            };
+            case EXERCISE -> !point && HealthSamples.validXiaomiExercise(value);
         };
     }
 

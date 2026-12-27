@@ -1,4 +1,9 @@
 <resources>
+    <style name="CompanionText" parent="android:style/Widget.Material.TextView">
+        <item name="android:includeFontPadding">false</item>
+        <item name="android:breakStrategy">simple</item>
+        <item name="android:hyphenationFrequency">none</item>
+    </style>
     <style name="CompanionLight" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:colorAccent">#7A5616</item>

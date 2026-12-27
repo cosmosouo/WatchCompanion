@@ -74,9 +74,9 @@ final class PlayFiles {
                 int status = http.getResponseCode();
                 if (status == 200) { ok = true; return http; }
                 String next = http.getHeaderField("Location");
-                if (status < 300 || status >= 400 || next == null) throw new IOException();
+                if (status < 300 || status >= 400 || next == null) throw new NetworkErrors.HttpFailure(status);
                 url = googleUrl(new URL(url, next).toString());
-            } catch (IOException failure) { throw new IOException("Google Play 文件不可用，请重新检查并下载"); }
+            } catch (IOException failure) { throw new IOException("Google Play 文件不可用，请重新检查并下载", failure); }
             finally { if (!ok) http.disconnect(); }
         }
         throw new IOException("Google Play 文件重定向次数过多");

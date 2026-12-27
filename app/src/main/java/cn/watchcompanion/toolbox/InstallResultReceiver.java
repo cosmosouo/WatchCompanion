@@ -8,7 +8,15 @@ import android.widget.Toast;
 import java.io.*;
 
 public final class InstallResultReceiver extends BroadcastReceiver {
-    static final String EXTRA_SILENT = "cn.watchcompanion.toolbox.EXTRA_SILENT";
+    private static final String EXTRA_SILENT = "cn.watchcompanion.toolbox.EXTRA_SILENT";
+    private static final String EXTRA_FILE = "cn.watchcompanion.toolbox.EXTRA_FILE";
+    private static final String EXTRA_PACKAGE = "cn.watchcompanion.toolbox.EXTRA_PACKAGE";
+
+    static Intent resultIntent(Context context, File staged, String packageId, boolean silent) {
+        return new Intent(context, InstallResultReceiver.class)
+                .putExtra(EXTRA_FILE, staged.getName()).putExtra(EXTRA_PACKAGE, packageId)
+                .putExtra(EXTRA_SILENT, silent);
+    }
     static void install(Context context, File directory, String id) throws IOException {
         File[] parts = directory.listFiles();
         if (parts == null || parts.length < 2) throw new IOException("分包暂存文件不完整，请重新下载");
@@ -30,7 +38,7 @@ public final class InstallResultReceiver extends BroadcastReceiver {
                     session.fsync(out);
                 }
             }
-            Intent result = new Intent(context, InstallResultReceiver.class);
+            Intent result = resultIntent(context, directory, id, false);
             int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
             session.commit(PendingIntent.getBroadcast(context, sessionId, result, flags).getIntentSender());
             committed = true;
@@ -46,7 +54,8 @@ public final class InstallResultReceiver extends BroadcastReceiver {
                 catch (RuntimeException unavailable) { /* The staged set can be installed again from the app. */ }
             }
         } else if (status == PackageInstaller.STATUS_SUCCESS) {
-            new Transfers(new Apps(context)).discard();
+            new Transfers(new Apps(context)).discardIfCurrent(
+                    result.getStringExtra(EXTRA_FILE), result.getStringExtra(EXTRA_PACKAGE));
             if (silent) {
                 Toast.makeText(context, "静默安装完成", Toast.LENGTH_SHORT).show();
             }

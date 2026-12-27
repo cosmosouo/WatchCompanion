@@ -29,13 +29,13 @@
 
 <img src="docs/updates-light.png" width="280" alt="浅色模式下的应用更新页"> <img src="docs/access-dark.png" width="280" alt="深色模式下的权限设置页">
 
-点右上角的外观按钮可切换主题模式、AMOLED 纯黑、种子色、9 种 Material 调色盘风格与 2021 / 2025 色彩规范；点设置图标可即时搜索所有开关、更新源、安装器与语言设置。数字排版、触控区域和底部导航动效参考了 [UI Notes](https://ui.im0o.top/)。
+点右上角的外观按钮可切换主题模式、AMOLED 纯黑、种子色、9 种 Material 调色盘风格与 2021 / 2025 色彩规范；点「设置」可即时搜索开关、更新源、安装器与语言设置。数字排版、触控区域和底部导航动效参考了 [UI Notes](https://ui.im0o.top/)。
 
 ## 新增特性（v1.5.0）
 
 - **流量下载提醒与断点续传**：在移动数据或计费网络下开始下载前弹窗确认并显示应用数量与预计大小；开启「仅非计费网络下载」后，网络切换为计费网络时自动暂停并保留 `.part` 续传数据，回到非计费网络后可通过 HTTP Range 继续下载并执行完整校验。
 - **全场景安装器支持**：支持系统标准 PackageInstaller、Shizuku 免 Root 静默安装、Dhizuku 免 Root 静默安装、Root 静默安装以及第三方安装器交接（自动发现设备上的安装器应用，支持单包与多包分包传递）。
-- **历史版本回退**：接入 HAIS 历史库、豌豆荚历史库与 APKMirror 入口，支持按历史版本追溯、下载与允许降级安装；应用详情页与历史版本页均支持直接切换版本来源。
+- **历史版本回退**：支持 HAIS、豌豆荚、Aptoide 历史库以及 APKMirror 手动选包。三星健康、三星智能穿戴、健康监测器与 S 换机助手在首选历史库首屏无结果或请求失败时，可点「仅本次使用 Aptoide」，不改首选项。豌豆荚首屏加载时就可以临时切换，无需等待超时。只有开启「自动尝试 Aptoide」后才会自动回退。分页失败保留原列表和重试位置，不混用来源。选定 Aptoide 版本后核对包名、版本、文件大小、摘要及发布者，再下载并核验实际 APK 签名。
 - **主题自定义**：支持跟随系统 / 浅色 / 深色、AMOLED 纯黑（`#000000`）、默认 / Monet / 自定义十六进制种子色、9 种 Material 调色盘风格（Tonal Spot / Neutral / Vibrant / Expressive / Rainbow / Fruit Salad / Monochrome / Fidelity / Content）与 2021 / 2025 色彩规范。
 - **设置项搜索**：顶栏新增「设置」面板，支持按关键词即时过滤开关、来源、安装器、主题与语言入口。
 - **应用语言切换**：可在设置中选择跟随系统、简体中文、繁體中文（台灣）、繁體中文（香港）或 English（Android 端生效）。
@@ -51,6 +51,20 @@
 6. 在「检查同步状态」打开三星智能穿戴核对手表型号和电量，打开三星健康下拉刷新步数、睡眠和心率，再到「设置 → 与三星账号同步」核对最近同步时间。部分卡片的开放取决于手表系统、硬件和地区。
 
 [Shizuku 启动指南](https://shizuku.rikka.app/zh-hans/guide/setup/)
+
+### 安装器与授权
+
+在「应用更新 → 安装器」中查看当前服务状态。Shizuku 需要启动服务并授权星表互联，Dhizuku 需要已激活的设备管理服务和单独授权。两种方式都在用户授权后处理安装会话，不再修改 Android 的私有会话字段。是否允许静默安装或降级仍由设备策略和系统版本决定。
+
+拒绝授权或服务中断不会自动切换安装器。可在恢复服务后点「继续安装」，或手动切换到系统标准安装器。系统要求确认时，请按系统提示操作。
+
+### Root 版状态核对
+
+- **小米相机蓝牙连接权限（v2.0.5）**：在「系统联动 → 手表相机控制」检测当前用户、官方相机、启用状态、权限声明和授权状态。仅在确认缺失时提供一键修复；经用户确认后，通过 Root 为当前用户的小米原厂相机授予 `BLUETOOTH_CONNECT`，并在授权后复查。不会授予扫描、广播权限或修改手表插件。恢复指南也提供状态与系统设置入口；已授权但系统仍限制连接时需手动检查「附近设备」。权限未就绪时禁用实时取景开关。
+- **Watch7 与 HyperOS**：一键配对准备完成前会再次检查 Watch7 插件的自启动、后台启动、锁屏显示和省电策略。上次配对报告是当时的快照，可用「复查后台权限（只读）」重新检测；无法核验不等于权限已关闭。配对准备不代表手表已连接。
+- **小米笔记待办**：在「系统联动 → 通知与笔记待办」开启同步，按需开启手表回写。首次连接、待办变更时同步，空闲时只做就绪检查和定期核对。针对 Watch7 返回的特殊完成事件，只更新已关联且内容匹配的普通待办的完成状态，保留手机提醒时间；若手机上有更新的编辑则跳过。小米笔记没有三星的条件预设，使用笔记桥接时跳过该项；收到手表的设置回复时不再广播新的排序请求，避免重连后反复唤醒手表。三星原生提醒来源不受此限制。
+- **三星健康 → 小米运动健康**：只同步近 7 天能核对手表来源的记录。运动消耗取自锻炼记录，不是全天热量。「爬楼梯」和「登阶机」按三星返回的类型分别转换。不支持的运动类型会跳过并提示，不影响单独同步运动消耗。若提示未读到记录，请先确认三星健康中能看到手表保存的锻炼。请区分「来源读取不完整」与「写入失败」。诊断日志中 `metrics` 按指标列出读取、写入和最终失败条数。写入回执包括更新既有记录，不等于数据库净新增条数。
+- **小米体重秤 → 三星健康**：打开小米运动健康的设备页以刷新绑定状态。米家 S200 仅导入本人绑定设备的体重，三星健康可能标为「手动输入」。已有导入回执表示之前导入过该记录，不代表本轮新增。两个设备列表的归属或绑定状态有冲突时，跳过该设备。切换账号后需重新确认授权。
 
 ## 更新源
 
@@ -84,7 +98,19 @@ Aptoide 的目录 SHA-1、下载文件摘要、设备要求和三星发布证书
 
 ## 从源码构建
 
-这是原生 Java Android 工程。使用 JDK 17、Android SDK 35、Build Tools 35.0.0、Gradle 8.13 和 Android Gradle Plugin 8.13.2。在工程目录执行 `gradle :app:assembleLiteRelease :app:assembleRootRelease` 可分别构建 Lite 与 Root 发布包（或使用 `assembleLiteDebug` / `assembleRootDebug` 构建调试包）。也可在 Android Studio 打开工程，并使用自己的密钥生成发布包。覆盖安装需要使用相同签名。
+这是原生 Java Android 工程。使用 JDK 17、Android SDK 35、Build Tools 35.0.0 和 Android Gradle Plugin 8.13.2。仓库自带 Gradle Wrapper，固定 Gradle 8.13 并校验分发包的 SHA-256，无需全局安装 Gradle。首次构建需要联网下载未缓存的分发包和依赖。
+
+在工程根目录运行以下命令（Windows PowerShell 将 `sh gradlew` 换成 `.\gradlew.bat`）：
+
+```sh
+sh gradlew :app:assembleLiteDebug :app:assembleRootDebug
+sh gradlew :app:testLiteDebugUnitTest :app:testRootDebugUnitTest
+sh gradlew :app:testLiteReleaseUnitTest :app:testRootReleaseUnitTest
+sh gradlew :app:lintLiteRelease :app:lintRootRelease
+sh gradlew :app:assembleLiteRelease :app:assembleRootRelease
+```
+
+发布包需另行签名，也可在 Android Studio 中使用自己的密钥生成签名包。覆盖安装需要使用相同签名。
 
 Shizuku 的依赖固定为 `dev.rikka.shizuku:api:13.1.5` 和 `dev.rikka.shizuku:provider:13.1.5`。授权服务只接受本助手的本地调用，仅实现配套应用的指定运行时权限和经用户选择的通知服务授权。[Shizuku API](https://github.com/RikkaApps/Shizuku-API)
 

@@ -36,7 +36,7 @@ final class WatchDeviceCenterBridge {
     private static final String WATCH_ICON_NAME = "ic_watch_outline";
     private static final String DEVICE_MODEL = "Galaxy Watch";
     private static final long PUBLISH_INTERVAL_MS = 5_000L;
-    private static final long FIND_RESULT_TIMEOUT_MS = 4_500L;
+    private static final long FIND_RESULT_TIMEOUT_MS = WatchFindBridge.REPLY_TIMEOUT_MS + 500L;
 
     private static final Object PUBLISH_LOCK = new Object();
     private static final CopyOnWriteArrayList<Object> FIND_LISTENERS = new CopyOnWriteArrayList<>();

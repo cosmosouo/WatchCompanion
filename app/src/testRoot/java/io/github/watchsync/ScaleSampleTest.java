@@ -4,6 +4,25 @@ import static org.junit.Assert.*;
 import org.junit.Test;
 
 public class ScaleSampleTest {
+    private static final class Tracker {
+        public String renamed() { return "converted"; }
+        public String withArgument(int value) { throw new AssertionError(); }
+        public static String unrelated() { throw new AssertionError(); }
+        public int otherType() { throw new AssertionError(); }
+    }
+
+    private static final class AmbiguousTracker {
+        public String first() { throw new AssertionError(); }
+        public String second() { throw new AssertionError(); }
+    }
+
+    @Test public void resolvesOnlyAnUnambiguousInstanceConverterAcrossTrackerRenames() throws Exception {
+        var converter = SamsungScaleSink.weightConverter(Tracker.class, String.class);
+        assertEquals("converted", converter.invoke(new Tracker()));
+        assertThrows(NoSuchMethodException.class, () -> SamsungScaleSink.weightConverter(Tracker.class, Double.class));
+        assertThrows(NoSuchMethodException.class, () -> SamsungScaleSink.weightConverter(AmbiguousTracker.class, String.class));
+    }
+
     @Test public void receiptKeyIsStableAcrossCorrectionsAndDoesNotExposeSource() {
         String first = ScaleSample.receiptId("trusted-device-a", 1_800_000_000L);
         assertEquals(first, ScaleSample.receiptId("trusted-device-a", 1_800_000_000L));

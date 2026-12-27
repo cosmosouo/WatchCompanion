@@ -12,9 +12,11 @@ import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.os.SystemClock;
 import android.provider.Settings;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -142,6 +144,7 @@ public final class SyncProvider extends ContentProvider {
 
     private synchronized Bundle callLocked(String method, String arg, Bundle extras) {
         final int uid = Binder.getCallingUid();
+        final int pid = Binder.getCallingPid();
         final String caller = getCallingPackage();
         final boolean own = uid == Process.myUid();
         long identity = Binder.clearCallingIdentity();
@@ -367,6 +370,7 @@ public final class SyncProvider extends ContentProvider {
                     IBinder endpoint = extras == null || watchUid < 0 ? null : extras.getBinder("notes");
                     if (!java.util.Objects.equals(todoEndpoint, endpoint)) {
                         todoEndpoint = endpoint;
+                        todoPluginReadyAt = 0;
                         notifyAt(TODO_EVENT);
                     }
                     Bundle result = new Bundle();
@@ -435,10 +439,14 @@ public final class SyncProvider extends ContentProvider {
                 }
                 case "get_watch_battery" -> {
                     require(own || xiaomiHealth);
+                    String name = state.getString("watch_battery_name", "");
+                    if (xiaomiHealth && WatchDeviceImage.REQUEST.equals(arg)) {
+                        WatchDeviceImage.ensureReadable(context, name, pid, uid);
+                    }
                     Bundle result = new Bundle();
                     result.putBoolean("connected", state.getBoolean("watch_battery_connected", false));
                     result.putInt("level", state.getInt("watch_battery_level", -1));
-                    result.putString("name", state.getString("watch_battery_name", ""));
+                    result.putString("name", name);
                     result.putLong("updated_at", state.getLong("watch_battery_time", 0L));
                     return result;
                 }
@@ -510,7 +518,7 @@ public final class SyncProvider extends ContentProvider {
                     require(xiaomiHealth);
                     if (extras == null) return Bundle.EMPTY;
                     long now = SystemClock.elapsedRealtime();
-                    watchFindCommands.removeIf(entry -> now - entry.getLong("time") >= 15_000L);
+                    watchFindCommands.removeIf(entry -> now - entry.getLong("time") >= WatchFindBridge.REPLY_TIMEOUT_MS);
                     while (watchFindCommands.size() >= 16) watchFindCommands.pollFirst();
                     String id = Long.toString(++nextWatchFindId);
                     Bundle cmd = new Bundle();
@@ -526,7 +534,7 @@ public final class SyncProvider extends ContentProvider {
                 case "watch_find_take" -> {
                     require(plugin);
                     long now = SystemClock.elapsedRealtime();
-                    watchFindCommands.removeIf(entry -> now - entry.getLong("time") >= 15_000L);
+                    watchFindCommands.removeIf(entry -> now - entry.getLong("time") >= WatchFindBridge.REPLY_TIMEOUT_MS);
                     Bundle next = watchFindCommands.pollFirst();
                     return next == null ? Bundle.EMPTY : new Bundle(next);
                 }
@@ -601,7 +609,10 @@ public final class SyncProvider extends ContentProvider {
                     switch (method) {
                         case "scale_source_options" -> { return scales.sourceOptions(session, registry); }
                         case "scale_source_changed" -> scales.sourceChanged();
-                        case "scale_source_session" -> scales.updateSession(true, session, registry);
+                        case "scale_source_session" -> scales.updateSession(true, session, registry,
+                                extras != null && extras.getBoolean("serviceUnavailable"),
+                                extras == null ? null : extras.getString("scaleIssue"),
+                                extras != null && extras.getBoolean("s200"));
                         case "scale_offer" -> scales.offer(extras);
                     }
                 }
@@ -610,7 +621,8 @@ public final class SyncProvider extends ContentProvider {
                     String session = extras == null ? null : extras.getString("session");
                     switch (method) {
                         case "scale_target_open" -> scales.targetOpened();
-                        case "scale_target_session" -> scales.updateSession(false, session, null);
+                        case "scale_target_session" -> scales.updateSession(false, session, null,
+                                extras != null && extras.getBoolean("serviceUnavailable"));
                         case "scale_pending" -> { return scales.pending(session); }
                         case "scale_validate" -> {
                             var result = new Bundle();
@@ -648,7 +660,7 @@ public final class SyncProvider extends ContentProvider {
                     require(Config.SAMSUNG_HEALTH.equals(caller) && Config.trustedForSync(Config.info(context, caller), Config.SAMSUNG_HEALTH));
                     String session = extras == null ? null : extras.getString("session");
                     if ("health_source_open".equals(method)) {
-                        health.requestOnOpen();
+                        health.requestOnOpen(true);
                         return Bundle.EMPTY;
                     }
                     if ("health_source_changed".equals(method)) {
@@ -659,7 +671,9 @@ public final class SyncProvider extends ContentProvider {
                         health.updateSession(true, session);
                         return Bundle.EMPTY;
                     }
-                    if ("health_source_request".equals(method)) return health.sourceRequest(session);
+                    if ("health_source_request".equals(method)) {
+                        return health.sourceRequest(session, extras != null && extras.getBoolean("foreground"));
+                    }
                     Bundle result = new Bundle();
                     result.putBoolean("accepted", "health_source_chunk".equals(method)
                         ? health.sourceChunk(extras) : health.sourceFinished(extras));
@@ -671,7 +685,7 @@ public final class SyncProvider extends ContentProvider {
                     String session = extras == null ? null : extras.getString("session");
                     switch (method) {
                         case "health_target_open" -> {
-                            health.requestOnOpen();
+                            health.requestOnOpen(false);
                             notifyAt(HEALTH_TARGET_EVENT);
                         }
                         case "health_target_session" -> health.updateSession(false, session);
@@ -732,7 +746,24 @@ public final class SyncProvider extends ContentProvider {
     }
 
     @Override public Cursor query(Uri uri, String[] p, String s, String[] a, String sort) { return null; }
-    @Override public String getType(Uri uri) { return null; }
+    @Override public String getType(Uri uri) {
+        return WatchDeviceImage.supports(uri) ? "image/png" : null;
+    }
+
+    @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        if (!"r".equals(mode) || !WatchDeviceImage.supports(uri)) throw new FileNotFoundException();
+        String caller = getCallingPackage();
+        require(Config.XIAOMI_HEALTH.equals(caller));
+        long identity = Binder.clearCallingIdentity();
+        try {
+            require(Config.trustedForSync(Config.info(context, caller), caller));
+            return openPipeHelper(uri, "image/png", null, context,
+                (output, source, type, options, app) -> WatchDeviceImage.write(app, source, output));
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
+    }
+
     @Override public Uri insert(Uri uri, ContentValues values) { throw new UnsupportedOperationException(); }
     @Override public int update(Uri uri, ContentValues v, String s, String[] a) { throw new UnsupportedOperationException(); }
     @Override public int delete(Uri uri, String s, String[] a) { throw new UnsupportedOperationException(); }

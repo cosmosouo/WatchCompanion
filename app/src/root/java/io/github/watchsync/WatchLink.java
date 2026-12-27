@@ -4,10 +4,11 @@ import java.util.Collections;
 import java.util.Set;
 
 final class WatchLink {
+    static final long MAX_AGE_MS = 100_000L;
     private WatchLink() {}
 
     static String freshState(String value, long stamp, long now) {
-        if (stamp <= 0 || now < stamp || now - stamp > 100_000L) return "unavailable";
+        if (stamp <= 0 || now < stamp || now - stamp > MAX_AGE_MS) return "unavailable";
         return "connected".equals(value) || "disconnected".equals(value) || "unverified".equals(value)
             ? value : "unavailable";
     }

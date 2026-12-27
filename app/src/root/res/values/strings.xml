@@ -1,5 +1,5 @@
 <resources>
-    <string name="module_description">星表互联 Root 增强模块：为非三星手机提供 Galaxy Watch 系统联动、配对地区修复、保活与健康生态扩展</string>
+    <string name="module_description">WatchCompanion Root: Galaxy Watch system integration, regional pairing fixes, background services and health sync on non-Samsung phones</string>
     <string name="wake_up_default">Wake-up alarm</string>
     <string name="watch_dnd_rule">Galaxy Watch DND</string>
     <string name="xiaomi_badge_connected">Galaxy Watch · Connected via Galaxy Wearable</string>

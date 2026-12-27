@@ -24,7 +24,9 @@ import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -89,7 +91,7 @@ final class InstallerEngine {
         }
     }
 
-    private interface BinderWrapper {
+    interface BinderWrapper {
         IBinder wrap(IBinder binder);
     }
 
@@ -217,7 +219,7 @@ final class InstallerEngine {
         List<File> apks = collectApks(staged);
         switch (mode) {
             case STANDARD:
-                installWithPackageInstaller(context, context.getPackageManager().getPackageInstaller(), apks, packageId, null, false, allowDowngrade);
+                installWithPackageInstaller(context, context.getPackageManager().getPackageInstaller(), apks, packageId, false, allowDowngrade);
                 return;
             case SHIZUKU:
                 installWithShizuku(context, apks, packageId, allowDowngrade);
@@ -332,7 +334,7 @@ final class InstallerEngine {
             }
         }
         PackageInstaller privileged = createPrivilegedInstaller(ShizukuBinderWrapper::new, "com.android.shell");
-        installWithPackageInstaller(context, privileged, apks, packageId, ShizukuBinderWrapper::new, true, allowDowngrade);
+        installWithPackageInstaller(context, privileged, apks, packageId, true, allowDowngrade);
     }
 
     private static void installWithDhizuku(Context context, List<File> apks, String packageId, boolean allowDowngrade) throws Exception {
@@ -362,7 +364,7 @@ final class InstallerEngine {
         String owner = Dhizuku.getOwnerPackageName();
         if (owner == null || owner.isEmpty()) owner = context.getPackageName();
         PackageInstaller privileged = createPrivilegedInstaller(Dhizuku::binderWrapper, owner);
-        installWithPackageInstaller(context, privileged, apks, packageId, Dhizuku::binderWrapper, true, allowDowngrade);
+        installWithPackageInstaller(context, privileged, apks, packageId, true, allowDowngrade);
     }
 
     static void installWithRoot(List<File> apks, boolean allowDowngrade) throws Exception {
@@ -370,8 +372,7 @@ final class InstallerEngine {
     }
 
     private static void installWithPackageInstaller(Context context, PackageInstaller installer, List<File> apks,
-                                                    String packageId, BinderWrapper sessionWrapper,
-                                                    boolean silent, boolean allowDowngrade) throws Exception {
+                                                    String packageId, boolean silent, boolean allowDowngrade) throws Exception {
         PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         if (packageId != null && !packageId.isEmpty()) params.setAppPackageName(packageId);
         if (Build.VERSION.SDK_INT >= 31) {
@@ -385,9 +386,6 @@ final class InstallerEngine {
         int sessionId = installer.createSession(params);
         boolean committed = false;
         try (PackageInstaller.Session session = installer.openSession(sessionId)) {
-            if (sessionWrapper != null) {
-                wrapSession(session, sessionWrapper);
-            }
             byte[] buffer = new byte[65536];
             for (File part : apks) {
                 try (InputStream in = new FileInputStream(part);
@@ -400,8 +398,8 @@ final class InstallerEngine {
                     session.fsync(out);
                 }
             }
-            Intent result = new Intent(context, InstallResultReceiver.class);
-            result.putExtra(InstallResultReceiver.EXTRA_SILENT, silent);
+            File staged = apks.size() == 1 ? apks.get(0) : apks.get(0).getParentFile();
+            Intent result = InstallResultReceiver.resultIntent(context, staged, packageId, silent);
             int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
             session.commit(PendingIntent.getBroadcast(context, sessionId, result, flags).getIntentSender());
             committed = true;
@@ -438,8 +436,9 @@ final class InstallerEngine {
         IInterface pm = asInterface("android.content.pm.IPackageManager", wrapper.wrap(pmBinder));
         Method getPi = pm.getClass().getMethod("getPackageInstaller");
         IInterface rawPi = (IInterface) getPi.invoke(pm);
-        IInterface wrappedPi = asInterface("android.content.pm.IPackageInstaller", wrapper.wrap(rawPi.asBinder()));
         Class<?> piClass = Class.forName("android.content.pm.IPackageInstaller");
+        IInterface installer = asInterface(piClass.getName(), wrapper.wrap(rawPi.asBinder()));
+        IInterface wrappedPi = delegateSessions(piClass, installer, wrapper);
         int userId = Process.myUid() / 100000;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             Constructor<PackageInstaller> ctor = PackageInstaller.class.getDeclaredConstructor(piClass, String.class, String.class, int.class);
@@ -451,14 +450,21 @@ final class InstallerEngine {
         return ctor.newInstance(wrappedPi, callerPackageName, userId);
     }
 
-    @SuppressLint("DiscouragedPrivateApi")
-    private static void wrapSession(PackageInstaller.Session session, BinderWrapper wrapper) throws Exception {
-        ensureHiddenApiExempted();
-        Field field = PackageInstaller.Session.class.getDeclaredField("mSession");
-        field.setAccessible(true);
-        IInterface current = (IInterface) field.get(session);
-        IInterface wrapped = asInterface("android.content.pm.IPackageInstallerSession", wrapper.wrap(current.asBinder()));
-        field.set(session, wrapped);
+    static IInterface delegateSessions(Class<?> installerType, IInterface installer, BinderWrapper wrapper) {
+        return (IInterface) Proxy.newProxyInstance(InstallerEngine.class.getClassLoader(), new Class<?>[]{installerType},
+                (proxy, method, args) -> {
+                    Object result;
+                    try {
+                        result = method.invoke(installer, args);
+                    } catch (InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                    if (!"openSession".equals(method.getName())) return result;
+                    if (!(result instanceof IInterface session)) throw new IllegalStateException("无法打开安装会话");
+                    IBinder delegated = wrapper.wrap(session.asBinder());
+                    if (delegated == null) throw new IllegalStateException("安装授权已失效，请检查安装器");
+                    return asInterface(method.getReturnType().getName(), delegated);
+                });
     }
 
     private static IInterface asInterface(String interfaceName, IBinder binder) throws Exception {

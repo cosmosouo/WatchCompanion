@@ -115,6 +115,13 @@ final class Transfers {
                 .commit();
         return paused();
     }
+    void discardIfCurrent(String fileName, String packageId) {
+        if (fileName == null || fileName.isEmpty() || packageId == null || packageId.isEmpty()) return;
+        synchronized (Transfers.class) {
+            if (fileName.equals(apps.prefs.getString("ready.file", ""))
+                    && packageId.equals(apps.prefs.getString("ready.id", ""))) discard();
+        }
+    }
     void discard() {
         synchronized (Transfers.class) {
             File file = pending();
@@ -167,7 +174,7 @@ final class Transfers {
                     try (InputStream in = http.getInputStream()) {
                         offset += copy(in, split ? new File(target, part.name) : target, false, part.size, part.hash, offset, file.size, monitor, progress);
                     } catch (IOException e) {
-                        if (e.getMessage() != null && e.getMessage().contains("://")) throw new IOException("Google Play 文件传输中断，请重新下载");
+                        if (e.getMessage() != null && e.getMessage().contains("://")) throw new IOException("Google Play 文件传输中断，请重新下载", e);
                         throw e;
                     } finally { http.disconnect(); }
                 }
@@ -201,7 +208,7 @@ final class Transfers {
             record(target, id, file, sourceLabel(file, source), progress); saved = true;
         } catch (IOException failure) {
             if (file.mirrorFile() && failure.getMessage() != null && failure.getMessage().contains("://"))
-                throw new IOException(file.store.label + " 下载中断，请重新选择安装包");
+                throw new IOException(file.store.label + " 下载中断，请重新选择安装包", failure);
             throw failure;
         } finally { if (!saved && !pausedOnMetered) remove(target); }
     }
@@ -226,6 +233,7 @@ final class Transfers {
         Catalog.Release release = paused.allowDowngrade
                 ? Catalog.Release.historical(paused.id, paused.version, paused.code, paused.size, paused.url, paused.hash, paused.source, paused.headers())
                 : new Catalog.Release(paused.version, paused.url, paused.hash, paused.size, paused.code);
+        if (store == Catalog.Store.APTOIDE) release = release.fromAptoide(paused.id);
         progress.bytes(existing, paused.size);
         HttpsURLConnection http = Catalog.openRange(paused.url, store, existing, paused.headers());
         try {

@@ -136,6 +136,9 @@ final class Catalog {
             return new Release(name == null ? "" : name, "", "", size, code,
                     false, true, sourceLabel, Collections.emptyMap(), request, id, null, null, "");
         }
+        Release fromAptoide(String id) {
+            return forStorePackage(id, Store.APTOIDE);
+        }
         boolean mirrorFile() { return store == Store.APTOIDE || store == Store.APKMIRROR; }
         HttpsURLConnection openFile() throws IOException {
             if (!headers.isEmpty()) return openRange(url, mirrorFile() ? store : null, 0L, headers);
@@ -224,7 +227,7 @@ final class Catalog {
                 int status = http.getResponseCode();
                 if (status == 200 || (rangeStart > 0L && status == 206)) return http;
                 String next = http.getHeaderField("Location");
-                if (status < 300 || status >= 400 || next == null) throw new IOException("来源返回 HTTP " + status);
+                if (status < 300 || status >= 400 || next == null) throw new NetworkErrors.HttpFailure(status);
                 url = https(new URL(url, next).toString());
             } catch (IOException ex) { http.disconnect(); throw ex; }
             http.disconnect();
@@ -244,7 +247,7 @@ final class Catalog {
                 int status=http.getResponseCode();
                 if(status==200) return http;
                 String next=http.getHeaderField("Location");
-                if(status<300 || status>=400 || next==null) throw new IOException("来源返回 HTTP "+status);
+                if(status<300 || status>=400 || next==null) throw new NetworkErrors.HttpFailure(status);
                 url=https(new URL(url,next).toString());
             } catch(IOException ex) { http.disconnect(); throw ex; }
             http.disconnect();
@@ -267,7 +270,7 @@ final class Catalog {
             http.setFixedLengthStreamingMode(bytes.length);
             try (OutputStream out = http.getOutputStream()) { out.write(bytes); }
             int status = http.getResponseCode();
-            if (status != 200) throw new IOException("来源返回 HTTP " + status);
+            if (status != 200) throw new NetworkErrors.HttpFailure(status);
             return read(http, limit);
         } finally { http.disconnect(); }
     }
@@ -312,11 +315,12 @@ final class Catalog {
     }
     static Release checkPreferred(Context context, String id, String source, Store preferred, long installedCode) throws Exception {
         if (!source.isEmpty() || !managed(id)) return check(context, id, source, preferred, installedCode);
-        Release listing = null, installedMatch = null; String reason = "未取得版本信息";
+        Release listing = null, installedMatch = null;
+        Exception primaryFailure = null;
         try {
             listing = check(context, id, "", preferred, installedCode);
             if (!listing.listingOnly) return listing;
-        } catch (Exception e) { if (e.getMessage() != null) reason = e.getMessage(); }
+        } catch (Exception failure) { primaryFailure = failure; }
         boolean includeAptoide = context.getSharedPreferences("watch", Context.MODE_PRIVATE).getBoolean(AptoideStore.AUTO, false);
         for (Store alternative : Store.alternatives(id, preferred, includeAptoide)) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("检查已中止");
@@ -334,7 +338,9 @@ final class Catalog {
         }
         if (installedMatch != null) return installedMatch;
         if (listing != null) return listing;
-        throw new IOException(preferred.label + " · " + reason + "。其他来源也未找到适配的安装包");
+        I18n.Language language = I18n.resolve(context);
+        String reason = primaryFailure == null ? "未取得版本信息" : NetworkErrors.message(primaryFailure, language);
+        throw new IOException(preferred.label + " · " + reason + " · " + I18n.t(language, "其他来源也未找到适配的安装包"));
     }
     private static Release custom(String id, String source) throws Exception {
         URL url=https(source);

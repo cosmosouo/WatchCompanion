@@ -25,6 +25,8 @@ public final class UiOverlays {
         private final DesignTokens t;
         private final UiControls c;
         private final LinearLayout content;
+        private final ScrollView viewport;
+        private int restoreScrollY;
 
         public BottomSheet(UiControls controls, String title) {
             this.c = controls;
@@ -55,7 +57,7 @@ public final class UiOverlays {
 
             c.divider(content);
 
-            ScrollView viewport = new ScrollView(t.context);
+            viewport = new ScrollView(t.context);
             viewport.setFillViewport(false);
             viewport.setVerticalScrollBarEnabled(false);
             c.pad(body, DesignTokens.SPACE_5, DesignTokens.SPACE_3, DesignTokens.SPACE_5, DesignTokens.SPACE_6);
@@ -105,6 +107,10 @@ public final class UiOverlays {
                     View.MeasureSpec.makeMeasureSpec(limit, View.MeasureSpec.AT_MOST)
             );
             window.setLayout(width, Math.min(limit, content.getMeasuredHeight()));
+            if (restoreScrollY > 0) viewport.post(() -> {
+                viewport.scrollTo(0, restoreScrollY);
+                restoreScrollY = 0;
+            });
 
             if (ValueAnimator.areAnimatorsEnabled()) {
                 content.setTranslationY(t.dp(24));
@@ -116,6 +122,14 @@ public final class UiOverlays {
                         .setInterpolator(new DecelerateInterpolator())
                         .start();
             }
+        }
+
+        public int scrollY() {
+            return restoreScrollY > 0 ? restoreScrollY : viewport.getScrollY();
+        }
+
+        public void restoreScrollY(int scrollY) {
+            restoreScrollY = Math.max(0, scrollY);
         }
     }
 

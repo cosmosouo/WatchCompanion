@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** Keeps native account identifiers out of packets and binds consent to the original account pair. */
 final class HealthSession {
-    private static final long LEASE = 65_000L;
+    static final long LEASE = 65_000L;
     private static final AtomicInteger SAMSUNG_CHANGE = new AtomicInteger();
     private static final AtomicInteger XIAOMI_CHANGE = new AtomicInteger();
     private final SharedPreferences state;
@@ -29,8 +29,16 @@ final class HealthSession {
         approvalRequested = state.getBoolean(key + "_requested", false);
     }
 
+    static boolean validIdentity(String identity) {
+        return identity != null && identity.matches("[0-9a-f]{64}");
+    }
+
+    boolean current(boolean reading, long now) {
+        return reading ? source != null && now < sourceUntil : target != null && now < targetUntil;
+    }
+
     boolean record(boolean reading, String identity, long now) {
-        if (identity != null && !identity.matches("[0-9a-f]{64}")) identity = null;
+        if (!validIdentity(identity)) identity = null;
         if (reading) {
             boolean changed = !Objects.equals(source, identity) || identity != null && now >= sourceUntil;
             source = identity;
@@ -44,7 +52,7 @@ final class HealthSession {
     }
 
     boolean approves(long now) {
-        if (source == null || target == null || now >= sourceUntil || now >= targetUntil) return false;
+        if (!current(true, now) || !current(false, now)) return false;
         String pair = fingerprint("watchsync-pair", source, target);
         if (approved == null) {
             if (!approvalRequested || !state.edit().putString(key, pair).remove(key + "_requested").commit()) return false;
@@ -55,7 +63,7 @@ final class HealthSession {
     }
 
     String waiting(long now) {
-        return source == null || target == null || now >= sourceUntil || now >= targetUntil
+        return !current(true, now) || !current(false, now)
             ? "account_unavailable" : "account_changed";
     }
 
@@ -72,6 +80,8 @@ final class HealthSession {
     void configureApproval(boolean authorize) {
         approved = null;
         approvalRequested = authorize;
+        source = null;
+        target = null;
     }
 
     static Bundle identify(String identity) {
@@ -84,8 +94,12 @@ final class HealthSession {
     @SuppressWarnings("deprecation")
     static String samsung(Context context) {
         if (SAMSUNG_CHANGE.get() != 0) return null;
-        var account = context.getSharedPreferences("framework_state_sharedpreferences", Context.MODE_MULTI_PROCESS);
-        return fingerprint("samsung", account.getString("pref_health_account_hashed_id", null));
+        try {
+            var account = context.getSharedPreferences("framework_state_sharedpreferences", Context.MODE_MULTI_PROCESS);
+            return fingerprint("samsung", account.getString("pref_health_account_hashed_id", null));
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
     }
 
     static void watchSamsungAccount(WatchModule module, Context app, ClassLoader loader) {
@@ -147,15 +161,29 @@ final class HealthSession {
                 "getInstance", Reflect.type(loader, REGION + "RegionManager$Companion"));
         }
 
-        String current() throws Exception {
+        String current() {
             if (XIAOMI_CHANGE.get() != 0) return null;
-            Class<?>[] noArgs = {};
-            Object account = getAccount.invoke(null, Reflect.field(accountManager, "Companion").get(null));
-            if (account == null || !Boolean.TRUE.equals(Reflect.invoke(account, "isLogin", noArgs))) return null;
-            Object region = getRegion.invoke(null, Reflect.field(regionManager, "Companion").get(null));
-            if (region == null) return null;
-            return fingerprint("xiaomi", (String) Reflect.invoke(account, "getUserId", noArgs),
-                (String) Reflect.invoke(region, "getCurrentRegion", noArgs));
+            try {
+                Class<?>[] noArgs = {};
+                Object account = getAccount.invoke(null, Reflect.field(accountManager, "Companion").get(null));
+                if (account == null || !Boolean.TRUE.equals(Reflect.invoke(account, "isLogin", noArgs))) return null;
+                Object region = getRegion.invoke(null, Reflect.field(regionManager, "Companion").get(null));
+                if (region == null) return null;
+                return identity(Reflect.invoke(account, "getUserId", noArgs), Reflect.invoke(region, "getCurrentRegion", noArgs));
+            } catch (Exception | LinkageError unavailable) {
+                return null;
+            }
+        }
+
+        static String identity(Object userId, Object region) {
+            if (!(region instanceof String area)) return null;
+            if (userId instanceof Long || userId instanceof Integer) {
+                if (((Number) userId).longValue() <= 0) return null;
+                userId = userId.toString();
+            }
+            if (!(userId instanceof String id) || !id.equals(id.strip()) || id.equalsIgnoreCase("null")
+                    || id.matches("0+|-[0-9]+") || !area.equals(area.strip()) || area.equalsIgnoreCase("null")) return null;
+            return fingerprint("xiaomi", id, area);
         }
     }
 

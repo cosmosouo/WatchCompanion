@@ -1,10 +1,14 @@
 package cn.watchcompanion.toolbox;
 
 import android.content.ComponentName;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
+import io.github.watchsync.WatchSyncFacade;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.Test;
@@ -14,6 +18,9 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
+import org.robolectric.shadows.ShadowDialog;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
@@ -25,6 +32,82 @@ import static org.robolectric.Shadows.shadowOf;
 @Config(sdk = 35, instrumentedPackages = "cn.watchcompanion.toolbox",
         shadows = {CatalogSourcesTest.Http.class, GooglePlayDownloadsTest.Play.class})
 public class RootEditionTabsTest {
+
+    @Implements(value = WatchSyncFacade.class, isInAndroidSdk = false)
+    public static class CameraTrust {
+        @Implementation protected static boolean isTrustedCamera(PackageInfo info) {
+            return "com.android.camera".equals(info.packageName);
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp", instrumentedPackages = {"cn.watchcompanion.toolbox", "io.github.watchsync"},
+            shadows = CameraTrust.class)
+    public void cameraRepairRequiresConfirmationAndRefreshesAfterManualGrant() {
+        ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup();
+        MainActivity activity = controller.get();
+        PackageManager manager = activity.getPackageManager();
+        PackageInfo camera = new PackageInfo();
+        camera.packageName = "com.android.camera";
+        camera.applicationInfo = new ApplicationInfo();
+        camera.applicationInfo.packageName = camera.packageName;
+        camera.applicationInfo.uid = android.os.Process.myUid() + 1;
+        camera.applicationInfo.enabled = true;
+        camera.requestedPermissions = new String[]{PermissionRules.SCAN};
+        camera.requestedPermissionsFlags = new int[]{0};
+        shadowOf(manager).installPackage(camera);
+        assertEquals(CameraBluetoothAccess.UNDECLARED, CameraBluetoothAccess.inspect(activity.apps()));
+        camera.requestedPermissions = new String[]{PermissionRules.CONNECT};
+        shadowOf(manager).installPackage(camera);
+        activity.switchToTab(1);
+        shadowOf(Looper.getMainLooper()).idle();
+        View decor = activity.getWindow().getDecorView();
+        String repair = "一键修复小米相机蓝牙权限";
+        assertTrue(collectText(decor).contains("小米相机未获蓝牙连接权限"));
+        findClickableContainingText(decor, repair).performClick();
+        shadowOf(Looper.getMainLooper()).idle();
+        var confirm = ShadowDialog.getLatestDialog();
+        View prompt = confirm.getWindow().getDecorView();
+        assertTrue(collectText(prompt).contains("不会授予扫描、广播权限"));
+        findClickableContainingText(prompt, "取消").performClick();
+        shadowOf(Looper.getMainLooper()).idle();
+        assertFalse(confirm.isShowing());
+        assertEquals(CameraBluetoothAccess.MISSING, CameraBluetoothAccess.inspect(activity.apps()));
+        findClickableContainingText(decor, "如何开启 / 恢复手表「相机控制器」").performClick();
+        shadowOf(Looper.getMainLooper()).idle();
+        var guide = ShadowDialog.getLatestDialog();
+        assertTrue(collectText(guide.getWindow().getDecorView()).contains(repair));
+        guide.dismiss();
+        controller.pause();
+        camera.requestedPermissionsFlags[0] = PackageInfo.REQUESTED_PERMISSION_GRANTED;
+        shadowOf(manager).installPackage(camera);
+        controller.resume();
+        shadowOf(Looper.getMainLooper()).idle();
+        assertTrue(CameraBluetoothAccess.inspect(activity.apps()).canPreview());
+        assertFalse(collectText(decor).contains(repair));
+        controller.pause().stop().destroy();
+    }
+
+    @Test
+    public void healthTabShowsOnlyFreshWatchReportsAndUpdatesInPlace() {
+        ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup();
+        MainActivity activity = controller.get();
+        var state = activity.getSharedPreferences("bridge_state", 0);
+        state.edit().putString("status_connection", "connected").remove("status_time_connection").commit();
+        activity.switchToTab(2);
+        shadowOf(Looper.getMainLooper()).idle();
+        View decor = activity.getWindow().getDecorView();
+        assertTrue(collectText(decor).contains("等待手表连接状态回报"));
+        state.edit().putLong("status_time_connection", System.currentTimeMillis() - 99000).commit();
+        assertTrue(collectText(decor).contains("手表已通过 Galaxy Wearable 连接"));
+        shadowOf(Looper.getMainLooper()).idleFor(2, java.util.concurrent.TimeUnit.SECONDS);
+        assertTrue(collectText(decor).contains("等待手表连接状态回报"));
+        state.edit().putString("status_connection", "disconnected").putLong("status_time_connection", System.currentTimeMillis()).commit();
+        assertTrue(collectText(decor).contains("Galaxy Wearable 当前未连接手表"));
+        state.edit().putLong("status_time_connection", System.currentTimeMillis() + 10000).commit();
+        assertTrue(collectText(decor).contains("等待手表连接状态回报"));
+        controller.pause().stop().destroy();
+    }
 
     @Test
     @Config(qualifiers = "w390dp-h844dp-xxhdpi")
@@ -49,6 +132,7 @@ public class RootEditionTabsTest {
         assertTrue("Sync tab should show Messages category", syncTexts.contains("短信通信"));
         assertTrue("Sync tab should show System Apps category", syncTexts.contains("系统应用联动"));
         assertTrue("Sync tab should show Watch Camera category", syncTexts.contains("手表相机控制"));
+        assertFalse("Missing camera must not offer a Root grant", syncTexts.contains("一键修复小米相机蓝牙权限"));
         assertTrue("Sync tab should always show Camera Controller recovery guide entry",
                 syncTexts.contains("如何开启 / 恢复手表「相机控制器」"));
 

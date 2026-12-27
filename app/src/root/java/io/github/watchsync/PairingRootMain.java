@@ -1,7 +1,6 @@
 package io.github.watchsync;
 
 import android.content.ComponentName;
-import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.app.AppOpsManager;
@@ -18,7 +17,10 @@ import android.os.Process;
 import android.os.UserHandle;
 import android.provider.Settings;
 import android.service.notification.NotificationListenerService;
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -28,6 +30,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
+import cn.watchcompanion.toolbox.HyperOsAccess;
 import java.util.stream.Collectors;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -37,15 +40,14 @@ public final class PairingRootMain {
     static final String MARKER = "WATCHSYNC_PAIRING_RESULT ";
     private static final String BIND_NOTIFICATIONS = "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE";
     private static final String POLICY_ACCESS = "android.permission.ACCESS_NOTIFICATION_POLICY";
-    private static final String POWER_USER_TABLE = "content://0@com.miui.powerkeeper.configure/userTable";
     private static final List<String> MIUI_BG_PERMISSIONS = List.of(
         "PERM_ID_AUTOSTART",
         "PERM_ID_BACKGROUND_START_ACTIVITY",
         "PERM_ID_SHOW_WHEN_LOCKED",
         "PERM_ID_SYSTEMALERT"
     );
-    static final String MIUI_AUTOSTART_APPOP = "10008";
-    private static final List<String> MIUI_BG_LAUNCH_APPOPS = List.of("10021", "10020");
+    static final String MIUI_AUTOSTART_APPOP = HyperOsAccess.AUTOSTART;
+    private static final List<String> MIUI_BG_LAUNCH_APPOPS = List.of(HyperOsAccess.BACKGROUND_LAUNCH, HyperOsAccess.LOCK_SCREEN);
 
     static List<String> miuiBackgroundPermissionFields() {
         return MIUI_BG_PERMISSIONS;
@@ -138,7 +140,8 @@ public final class PairingRootMain {
             try {
                 result.put(prepare(info));
             } catch (RuntimeException e) {
-                result.put(new JSONObject().put("package", pkg).put("state", "failed"));
+                result.put(new JSONObject().put("package", pkg).put("state", "failed")
+                        .put("failure", e.getClass().getSimpleName()));
             }
         }
         if (boot) {
@@ -146,7 +149,7 @@ public final class PairingRootMain {
                 if (!seen.contains(pkg)) result.put(new JSONObject().put("package", pkg).put("state", "missing"));
             }
         }
-        boolean selfAutostart = false;
+        Boolean selfAutostart = null;
         boolean hasPrepared = false;
         for (int i = 0; i < result.length(); i++) {
             if ("prepared".equals(result.getJSONObject(i).optString("state"))) {
@@ -157,11 +160,14 @@ public final class PairingRootMain {
         if (hasPrepared || boot) {
             applyBackgroundKeepalive(BuildConfig.APPLICATION_ID);
             if (miui && !boot) {
-                selfAutostart = requestMiuiPermissions(BuildConfig.APPLICATION_ID);
+                requestMiuiPermissions(BuildConfig.APPLICATION_ID);
+                selfAutostart = readMiuiOp(BuildConfig.APPLICATION_ID, MIUI_AUTOSTART_APPOP);
+                recheckWatch7(result);
             }
         }
         return new JSONObject().put("rows", result).put("miui", miui)
-            .put("selfAutostart", selfAutostart).put("manager", manager == null ? "" : manager)
+            .put("selfAutostart", selfAutostart).put("verifiedOps", miui && !boot)
+            .put("manager", manager == null ? "" : manager)
             .put("checkedAt", System.currentTimeMillis());
     }
 
@@ -171,12 +177,43 @@ public final class PairingRootMain {
     }
 
     private String selectManager(List<PackageInfo> managers) {
-        if (managers.size() == 1) return managers.get(0).packageName;
-        List<String> running = new ArrayList<>();
-        for (PackageInfo manager : managers) {
-            if (command("/system/bin/pidof", manager.packageName)) running.add(manager.packageName);
+        return activeManager(managers.stream().map(info -> info.packageName).collect(Collectors.toList()),
+                process -> command("/system/bin/pidof", process));
+    }
+
+    static String activeManager(List<String> trusted, java.util.function.Predicate<String> running) {
+        if (trusted.size() == 1) return trusted.get(0);
+        String active = null;
+        for (String pkg : trusted) {
+            if (!running.test(pkg) && !running.test(pkg + ":persistent")) continue;
+            if (active != null) return null;
+            active = pkg;
         }
-        return running.size() == 1 ? running.get(0) : null;
+        return active;
+    }
+
+    private void recheckWatch7(JSONArray rows) throws org.json.JSONException {
+        String pkg = WatchPlugins.WATCH7;
+        for (int index = 0; index < rows.length(); index++) {
+            JSONObject row = rows.getJSONObject(index);
+            if (!pkg.equals(row.optString("package")) || !"prepared".equals(row.optString("state"))) continue;
+            android.os.SystemClock.sleep(1000);
+            if (Thread.currentThread().isInterrupted()) return;
+            Boolean policy = checkAccess("省电策略无限制", row.getJSONArray("unchecked"), () -> hasSignedPowerKeeper()
+                    ? PowerKeeperPolicy.unrestricted(context.getContentResolver(), user, pkg) : null);
+            recordReadback(row, "nativeBattery", policy);
+            recordReadback(row, "lockScreen", readMiuiOp(pkg, HyperOsAccess.LOCK_SCREEN));
+            recordReadback(row, "backgroundLaunch", readMiuiOp(pkg, HyperOsAccess.BACKGROUND_LAUNCH));
+            recordReadback(row, "autostart", readMiuiOp(pkg, MIUI_AUTOSTART_APPOP));
+            return;
+        }
+    }
+
+    static void recordReadback(JSONObject row, String key, Boolean actual) throws org.json.JSONException {
+        if (Boolean.TRUE.equals(row.opt(key)) && Boolean.FALSE.equals(actual)) {
+            row.put("reverted", true);
+        }
+        row.put(key, actual);
     }
 
     private JSONObject prepare(PackageInfo info) throws Exception {
@@ -189,30 +226,37 @@ public final class PairingRootMain {
         if (declared.remove(coarse)) declared.add(0, coarse);
         int granted = 0;
         JSONArray denied = new JSONArray();
+        JSONArray unchecked = new JSONArray();
+        Boolean notificationAccess = null;
         int listenersRequested = 0;
         int listenersFailed = 0;
         if (!boot) {
             Set<PairingPolicy.Access> selected = PairingPolicy.role(pkg) == PairingPolicy.Role.MANAGER
                 ? access : Set.of();
             for (String permission : declared) {
-                if (!PairingPolicy.permissionAllowed(PairingPolicy.role(pkg), permission, selected)
-                        || !isRuntimePermission(permission)) continue;
-                if (pm.checkPermission(permission, pkg) != PackageManager.PERMISSION_GRANTED) {
-                    command("/system/bin/pm", "grant", "--user", Integer.toString(user), pkg, permission);
-                }
-                if (pm.checkPermission(permission, pkg) == PackageManager.PERMISSION_GRANTED) granted++;
-                else denied.put(permission);
+                if (permission == null || !PairingPolicy.permissionAllowed(PairingPolicy.role(pkg), permission, selected)) continue;
+                Boolean allowed = checkAccess(permission, unchecked, () -> {
+                    if (!isRuntimePermission(permission)) return null;
+                    if (pm.checkPermission(permission, pkg) != PackageManager.PERMISSION_GRANTED) {
+                        command("/system/bin/pm", "grant", "--user", Integer.toString(user), pkg, permission);
+                    }
+                    return pm.checkPermission(permission, pkg) == PackageManager.PERMISSION_GRANTED;
+                });
+                if (Boolean.TRUE.equals(allowed)) granted++;
+                else if (Boolean.FALSE.equals(allowed)) denied.put(permission);
             }
-            prepareSpecialAccess(pkg, declared, selected, denied);
+            notificationAccess = prepareSpecialAccess(pkg, declared, selected, denied, unchecked);
         }
+        if (miui && !boot) requestMiuiPermissions(pkg);
         boolean locked = applyBackgroundKeepalive(pkg);
         if (PairingPolicy.needsBackgroundLaunchAccess(PairingPolicy.role(pkg))) {
             applyBackgroundLaunchAccess(pkg);
         }
         if (boot) {
-            for (ComponentName listener : notificationServices(pkg)) {
-                if (!listenerApproved(listener)) continue;
+            List<ComponentName> listeners = checkAccess(BIND_NOTIFICATIONS, unchecked, () -> notificationServices(pkg));
+            if (listeners != null) for (ComponentName listener : listeners) {
                 try {
+                    if (!listenerApproved(listener)) continue;
                     NotificationListenerService.requestRebind(listener);
                     listenersRequested++;
                 } catch (RuntimeException e) {
@@ -220,15 +264,50 @@ public final class PairingRootMain {
                 }
             }
         }
-        PowerManager power = context.getSystemService(PowerManager.class);
-        boolean battery = power != null && power.isIgnoringBatteryOptimizations(pkg);
-        boolean nativeBattery = miui && hasNoRestrictions(pkg);
-        boolean autostart = miui && !boot && requestMiuiPermissions(pkg);
-        return new JSONObject().put("package", pkg).put("state", "prepared").put("granted", granted)
-            .put("denied", denied).put("background", backgroundAllowed(info))
-            .put("backgroundLaunch", backgroundLaunchAllowed(info)).put("battery", battery)
-            .put("nativeBattery", nativeBattery).put("locked", locked).put("autostart", autostart)
+        Boolean battery = checkAccess("电池白名单", unchecked, () -> {
+            PowerManager power = context.getSystemService(PowerManager.class);
+            return power == null ? null : power.isIgnoringBatteryOptimizations(pkg);
+        });
+        JSONObject row = new JSONObject().put("package", pkg).put("state", "prepared").put("granted", granted)
+            .put("denied", denied).put("unchecked", unchecked).put("background", backgroundAllowed(info))
+            .put("battery", battery).put("locked", locked).put("notificationAccess", notificationAccess)
             .put("listenersRequested", listenersRequested).put("listenersFailed", listenersFailed).put("stopped", stopped);
+        Boolean overlay = overlayAllowed(info);
+        if (miui) {
+            Boolean lockScreen = checkAccess("锁屏显示", unchecked, () -> verifyLockScreen(pkg, boot,
+                    () -> readMiuiOp(pkg, HyperOsAccess.LOCK_SCREEN),
+                    () -> command("/system/bin/cmd", "appops", "set", "--user", Integer.toString(user),
+                            pkg, HyperOsAccess.LOCK_SCREEN, "allow")));
+            Boolean policy = checkAccess("省电策略无限制", unchecked, () -> hasSignedPowerKeeper()
+                    ? PowerKeeperPolicy.unrestricted(context.getContentResolver(), user, pkg) : null);
+            row.put("nativeBattery", policy).put("overlay", overlay);
+            if (!boot) row.put("autostart", readMiuiOp(pkg, MIUI_AUTOSTART_APPOP));
+            row.put("lockScreen", lockScreen);
+            row.put("backgroundLaunch", readMiuiOp(pkg, HyperOsAccess.BACKGROUND_LAUNCH));
+        } else {
+            row.put("backgroundLaunch", overlay);
+        }
+        return row;
+    }
+
+    static Boolean verifyLockScreen(String pkg, boolean boot, Supplier<Boolean> read, Runnable retry) {
+        Boolean current = read.get();
+        if (boot || !WatchPlugins.WATCH7.equals(pkg) || !Boolean.FALSE.equals(current)) return current;
+        android.os.SystemClock.sleep(150);
+        current = read.get();
+        if (!Boolean.FALSE.equals(current) || Thread.currentThread().isInterrupted()) return current;
+        retry.run();
+        android.os.SystemClock.sleep(150);
+        return read.get();
+    }
+
+    static <Result> Result checkAccess(String name, JSONArray unchecked, Supplier<Result> action) {
+        try {
+            return action.get();
+        } catch (RuntimeException | LinkageError failure) {
+            unchecked.put(name);
+            return null;
+        }
     }
 
     private boolean applyBackgroundKeepalive(String pkg) {
@@ -243,7 +322,7 @@ public final class PairingRootMain {
         if (user == 0) command("/system/bin/cmd", "deviceidle", "whitelist", "+" + pkg);
         if (!miui) return false;
         command("/system/bin/cmd", "appops", "set", "--user", id, pkg, MIUI_AUTOSTART_APPOP, "allow");
-        ensureNoRestrictions(pkg);
+        if (hasSignedPowerKeeper()) PowerKeeperPolicy.apply(context.getContentResolver(), user, pkg);
         return lockInMemory(pkg);
     }
 
@@ -279,39 +358,47 @@ public final class PairingRootMain {
         }
     }
 
-    private boolean backgroundLaunchAllowed(PackageInfo info) {
+    private Boolean overlayAllowed(PackageInfo info) {
         try {
             AppOpsManager ops = context.getSystemService(AppOpsManager.class);
-            if (ops == null || ops.unsafeCheckOpNoThrow("android:system_alert_window", info.applicationInfo.uid,
-                    info.packageName) != AppOpsManager.MODE_ALLOWED) {
-                return false;
-            }
-            if (miui) {
-                try {
-                    var checkOp = AppOpsManager.class.getMethod("checkOpNoThrow", int.class, int.class, String.class);
-                    for (String op : MIUI_BG_LAUNCH_APPOPS) {
-                        Object mode = checkOp.invoke(ops, Integer.parseInt(op), info.applicationInfo.uid, info.packageName);
-                        if (!(mode instanceof Integer) || (Integer) mode != AppOpsManager.MODE_ALLOWED) {
-                            return false;
-                        }
-                    }
-                } catch (ReflectiveOperationException | RuntimeException ignored) { }
-            }
-            return true;
+            return ops == null ? null : ops.unsafeCheckOpNoThrow("android:system_alert_window",
+                    info.applicationInfo.uid, info.packageName) == AppOpsManager.MODE_ALLOWED;
         } catch (RuntimeException e) {
-            return false;
+            return null;
         }
     }
 
-    private boolean backgroundAllowed(PackageInfo info) {
+    private Boolean readMiuiOp(String pkg, String op) {
+        String output = commandOutput("/system/bin/cmd", "appops", "get", "--user", Integer.toString(user), pkg, op);
+        return HyperOsAccess.mode(output, op);
+    }
+
+    static String commandOutput(String... args) {
+        java.lang.Process process = null;
+        try {
+            process = new ProcessBuilder(args).redirectErrorStream(true).start();
+            if (!process.waitFor(2, TimeUnit.SECONDS) || process.exitValue() != 0) return null;
+            try (var reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                return reader.lines().collect(Collectors.joining("\n"));
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (java.io.IOException | RuntimeException ignored) {
+        } finally {
+            if (process != null) process.destroyForcibly();
+        }
+        return null;
+    }
+
+    private Boolean backgroundAllowed(PackageInfo info) {
         try {
             AppOpsManager ops = context.getSystemService(AppOpsManager.class);
-            return ops != null && ops.unsafeCheckOpNoThrow("android:run_any_in_background", info.applicationInfo.uid,
+            return ops == null ? null : ops.unsafeCheckOpNoThrow("android:run_any_in_background", info.applicationInfo.uid,
                 info.packageName) == AppOpsManager.MODE_ALLOWED
                 && ops.unsafeCheckOpNoThrow("android:run_in_background", info.applicationInfo.uid,
                     info.packageName) == AppOpsManager.MODE_ALLOWED;
         } catch (RuntimeException e) {
-            return false;
+            return null;
         }
     }
 
@@ -326,26 +413,32 @@ public final class PairingRootMain {
         return miui && selected != null && selected.contains(PairingPolicy.Access.SMS);
     }
 
-    private void prepareSpecialAccess(String pkg, List<String> declared, Set<PairingPolicy.Access> selected,
-            JSONArray denied) {
+    private Boolean prepareSpecialAccess(String pkg, List<String> declared, Set<PairingPolicy.Access> selected,
+            JSONArray denied, JSONArray unchecked) {
         String id = Integer.toString(user);
         if (shouldAllowRestrictedSmsOp(selected, miui)) {
             command("/system/bin/cmd", "appops", "set", "--user", id, pkg, RESTRICTED_MESSAGES_OP, "allow");
         }
+        Boolean approved = null;
         if (selected.contains(PairingPolicy.Access.NOTIFICATION_LISTENER)) {
-            List<ComponentName> listeners = notificationServices(pkg);
-            if (listeners.isEmpty()) denied.put(BIND_NOTIFICATIONS);
-            for (ComponentName component : listeners) {
-                if (!listenerApproved(component)) {
-                    command("/system/bin/cmd", "notification", "allow_listener", component.flattenToString(), id);
-                    if (!listenerApproved(component)) denied.put(BIND_NOTIFICATIONS);
+            approved = checkAccess(BIND_NOTIFICATIONS, unchecked, () -> {
+                List<ComponentName> listeners = notificationServices(pkg);
+                boolean allApproved = !listeners.isEmpty();
+                for (ComponentName component : listeners) {
+                    if (!listenerApproved(component)) {
+                        command("/system/bin/cmd", "notification", "allow_listener", component.flattenToString(), id);
+                        if (!listenerApproved(component)) allApproved = false;
+                    }
                 }
-            }
+                return allApproved;
+            });
+            if (Boolean.FALSE.equals(approved)) denied.put(BIND_NOTIFICATIONS);
         }
         if (selected.contains(PairingPolicy.Access.DND) && declared.contains(POLICY_ACCESS)
                 && !command("/system/bin/cmd", "notification", "allow_dnd", pkg, id)) {
             denied.put(POLICY_ACCESS);
         }
+        return approved;
     }
 
     private List<ComponentName> notificationServices(String pkg) {
@@ -362,57 +455,33 @@ public final class PairingRootMain {
     }
 
     private boolean listenerApproved(ComponentName component) {
-        String listeners = Settings.Secure.getString(context.getContentResolver(), "enabled_notification_listeners");
-        if (listeners == null) return false;
-        var enabled = Arrays.asList(listeners.split(":"));
-        return enabled.contains(component.flattenToString()) || enabled.contains(component.flattenToShortString());
+        String key = "enabled_notification_listeners";
+        return listenerApproved(component, () -> Settings.Secure.getString(context.getContentResolver(), key),
+                () -> commandOutput("/system/bin/settings", "get", "--user", Integer.toString(user), "secure", key));
+    }
+
+    static boolean listenerApproved(ComponentName component, Supplier<String> read, Supplier<String> fallback) {
+        String listeners;
+        try {
+            listeners = read.get();
+        } catch (RuntimeException unavailable) {
+            listeners = fallback.get();
+            if (listeners == null) throw unavailable;
+        }
+        if (listeners == null || listeners.isBlank() || "null".equals(listeners)) return false;
+        boolean approved = false;
+        for (String entry : listeners.split(":")) {
+            ComponentName enabled = ComponentName.unflattenFromString(entry);
+            if (enabled == null || entry.chars().anyMatch(Character::isWhitespace)) {
+                throw new IllegalStateException("Invalid notification listener setting");
+            }
+            if (component.equals(enabled)) approved = true;
+        }
+        return approved;
     }
 
     private boolean hasSignedPowerKeeper() {
         return Config.signed(Config.info(context, PairingPolicy.POWERKEEPER), Config.CLOCK_SIGNER);
-    }
-
-    private void ensureNoRestrictions(String pkg) {
-        if (!hasSignedPowerKeeper()) return;
-        Uri uri = Uri.parse(POWER_USER_TABLE);
-        var resolver = context.getContentResolver();
-        try {
-            ContentValues values = new ContentValues();
-            values.put("userId", user);
-            values.put("pkgName", pkg);
-            values.put("bgControl", "noRestrict");
-            values.put("lastConfigured", System.currentTimeMillis());
-            resolver.insert(uri, values);
-        } catch (Exception ignored) { }
-        if (hasNoRestrictions(pkg)) return;
-        try {
-            ContentValues updateValues = new ContentValues();
-            updateValues.put("bgControl", "noRestrict");
-            updateValues.put("lastConfigured", System.currentTimeMillis());
-            resolver.update(uri, updateValues, "pkgName = ? AND userId = ?",
-                new String[]{pkg, Integer.toString(user)});
-        } catch (Exception ignored) { }
-        if (hasNoRestrictions(pkg)) return;
-        try {
-            Bundle args = new Bundle();
-            args.putInt("userId", user);
-            args.putString("pkgName", pkg);
-            args.putString("bgControl", "noRestrict");
-            resolver.call(uri, "userTableupdate", null, args);
-        } catch (Exception ignored) { }
-    }
-
-    private boolean hasNoRestrictions(String pkg) {
-        if (!hasSignedPowerKeeper()) return false;
-        try {
-            Uri uri = Uri.parse(POWER_USER_TABLE);
-            var resolver = context.getContentResolver();
-            String selection = "userId = ? AND pkgName = ?";
-            String[] args = {Integer.toString(user), pkg};
-            try (var cursor = resolver.query(uri, new String[]{"bgControl"}, selection, args, null)) {
-                return cursor != null && cursor.moveToFirst() && "noRestrict".equals(cursor.getString(0));
-            }
-        } catch (Exception ignored) { return false; }
     }
 
     private boolean lockInMemory(String pkg) {
@@ -426,8 +495,7 @@ public final class PairingRootMain {
         }
     }
 
-    private boolean requestMiuiPermissions(String pkg) {
-        boolean autostartGranted = false;
+    private void requestMiuiPermissions(String pkg) {
         try {
             Context security = context.createPackageContext(PairingPolicy.SECURITY,
                 Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
@@ -443,11 +511,9 @@ public final class PairingRootMain {
                     request.putInt("extra_flags", 0);
                     request.putInt("extra_user_id", user);
                     context.getContentResolver().call(authority, "6", null, request);
-                    if ("PERM_ID_AUTOSTART".equals(fieldName)) autostartGranted = true;
                 } catch (ReflectiveOperationException | RuntimeException ignored) { }
             }
         } catch (ReflectiveOperationException | PackageManager.NameNotFoundException | RuntimeException ignored) { }
-        return autostartGranted;
     }
 
     private static boolean command(String... args) {

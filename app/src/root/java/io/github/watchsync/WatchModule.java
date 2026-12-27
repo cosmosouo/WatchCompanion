@@ -18,6 +18,7 @@ public final class WatchModule extends XposedModule {
     private volatile ClockBridge clock;
     private volatile WearBridge wear;
     private boolean xiaomiHealthHooked;
+    private XiaomiScaleSource scaleSource;
     private boolean cameraHooked;
     private boolean samsungHealthHooked;
     private boolean samsungHealthTweaksHooked;
@@ -75,9 +76,6 @@ public final class WatchModule extends XposedModule {
             || Config.SHM.equals(pkg) || Config.UNIFIED.equals(pkg) || PairingPolicy.POWERKEEPER.equals(pkg) || watchManager);
         if (!main && !stockNotificationProcess && !samsungHealth && !xiaomiHealthDevice && !watchManager) return;
         if (samsungHealth) installSamsungHealthTweaksAtStartup(prefs);
-        if (samsungHealthRemote) {
-            safely("Samsung Health DB early hooks", () -> SamsungHealthDb.installEarly(this, loader));
-        }
         try {
             Method create = Instrumentation.class.getMethod("callApplicationOnCreate", Application.class);
             hook(create).intercept(chain -> {
@@ -229,13 +227,13 @@ public final class WatchModule extends XposedModule {
         }
         if (Config.XIAOMI_HEALTH.equals(pkg) && !xiaomiHealthHooked && Config.trustedForSync(info, Config.XIAOMI_HEALTH)) {
             xiaomiHealthHooked = true;
-            installFeature("Xiaomi Health scale export", () -> XiaomiScaleSource.install(this, app, loader, prefs, pkg.equals(processName)));
+            installFeature("Xiaomi Health scale export", () -> scaleSource = XiaomiScaleSource.install(this, app, loader, prefs, pkg.equals(processName)));
             installFeature("Xiaomi Health watch battery widget", () -> WatchBatteryBridge.installXiaomiHealth(this, app, loader));
             installFeature("Xiaomi Fusion Device Center", () -> WatchDeviceCenterBridge.install(
                 this, app, loader, prefs, (pkg + ":device").equals(processName)));
             if (pkg.equals(processName)) {
                 installFeature("Xiaomi Health open trigger", () -> XiaomiHealthData.installTrigger(this, app, loader));
-                installFeature("Xiaomi Health device list", () -> XiaomiHealthDeviceList.install(this, app, loader));
+                installFeature("Xiaomi Health device list", () -> XiaomiHealthDeviceList.install(this, app, loader, scaleSource));
                 installFeature("Xiaomi Health connection indicator", () -> XiaomiHealthIndicator.install(this, loader, prefs));
             } else if ((pkg + ":device").equals(processName)) {
                 installFeature("Xiaomi Health record bridge", () -> XiaomiHealthData.install(this, app, loader, prefs));

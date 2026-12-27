@@ -243,6 +243,11 @@ final class NotesTodos {
             String text = request.getString("text");
             long due = request.getLong("due");
             if (!validText(text) || due < 0) return null;
+            if (request.getBoolean("completionOnly") && (!request.getBoolean("complete")
+                    || current.getBoolean("complete") || !text.equals(current.getString("text"))
+                    || due != current.getLong("due") || request.getLong("completed") <= current.getLong("modified"))) {
+                return null;
+            }
             if (!text.equals(current.getString("text"))) {
                 if (!current.getBoolean("plain_native")) return null;
                 putText(values, text);
@@ -262,6 +267,7 @@ final class NotesTodos {
                 + " AND local_status NOT IN (3, 4)", new String[]{Long.toString(id),
                     Long.toString(current.getLong("version")), Long.toString(current.getLong("sync_id"))}) != 1) return null;
         Bundle saved = read(id);
+        if (request.getBoolean("completionOnly") && (saved == null || !saved.getBoolean("complete"))) return null;
         updateAlarm(saved);
         return recordVersion(saved, remoteTime, version);
     }

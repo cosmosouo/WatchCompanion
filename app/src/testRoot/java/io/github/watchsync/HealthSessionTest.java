@@ -12,6 +12,23 @@ public final class HealthSessionTest {
     private static final String TARGET = "2".repeat(64);
     private static final String OTHER = "3".repeat(64);
 
+    @Test public void numericAndTextUserIdsAgreeOnlyWithinTheSameRegion() {
+        String original = HealthSession.fingerprint("xiaomi", "12345", "CN");
+        assertEquals(original, HealthSession.Xiaomi.identity(12345L, "CN"));
+        assertEquals(original, HealthSession.Xiaomi.identity(12345, "CN"));
+        assertEquals(original, HealthSession.Xiaomi.identity("12345", "CN"));
+        assertNotEquals(original, HealthSession.Xiaomi.identity(12345L, "HK"));
+        assertNull(HealthSession.Xiaomi.identity(0L, "CN"));
+        assertNull(HealthSession.Xiaomi.identity("-1", "CN"));
+        assertNull(HealthSession.Xiaomi.identity("-2", "CN"));
+        assertNull(HealthSession.Xiaomi.identity(" 0 ", "CN"));
+        assertNull(HealthSession.Xiaomi.identity("null", "CN"));
+        assertNull(HealthSession.Xiaomi.identity("12345", "null"));
+        assertNull(HealthSession.Xiaomi.identity(12345.0, "CN"));
+        assertNull(HealthSession.Xiaomi.identity(12345L, " "));
+        assertNull(HealthSession.Xiaomi.identity(null, "CN"));
+    }
+
     @Test public void existingFeatureSettingDoesNotAuthorizeUnverifiedAccountPair() {
         var session = new HealthSession(preferences(), "pair");
         session.record(true, SOURCE, 0);

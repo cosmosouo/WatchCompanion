@@ -1,10 +1,9 @@
 package io.github.watchsync;
 
 import java.lang.reflect.Method;
+import java.util.concurrent.CancellationException;
 
 final class SamsungHealthClient {
-    private static final String READ_RESULT =
-        "com.samsung.android.sdk.healthdata.HealthDataResolver$ReadResult";
     private static final String[] CLIENTS = {"y56", "n46"};
 
     private SamsungHealthClient() { }
@@ -33,7 +32,12 @@ final class SamsungHealthClient {
         throw new NoSuchMethodException("Samsung Health insert client unavailable: " + failure);
     }
 
-    static boolean needsStatus(Method read) {
-        return !READ_RESULT.equals(read.getReturnType().getName());
+    static Iterable<?> checkedRows(Object result, Method getStatus) throws ReflectiveOperationException {
+        Object status = getStatus.invoke(result);
+        if (Integer.valueOf(2).equals(status)) throw new CancellationException("Samsung Health read cancelled");
+        if (!Integer.valueOf(1).equals(status) || !(result instanceof Iterable<?> rows)) {
+            throw new IllegalStateException("Samsung Health read not available");
+        }
+        return rows;
     }
 }

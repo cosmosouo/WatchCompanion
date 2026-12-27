@@ -7,15 +7,11 @@ import android.util.Log;
 import io.github.watchsync.HealthSamples.Metric;
 import io.github.watchsync.HealthSamples.Row;
 import io.github.watchsync.HealthSamples.Stage;
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.InputStream;
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -25,9 +21,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TimeZone;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.zip.GZIPInputStream;
-import org.json.JSONArray;
-import org.json.JSONObject;
 
 /** Reads Samsung Health's encrypted health database in the :remote process, as WearBridge does. */
 final class SamsungHealthDb {
@@ -280,16 +273,16 @@ final class SamsungHealthDb {
             int offset = TimeZone.getDefault().getOffset(startMs) / 1000;
             while (cursor.moveToNext()) {
                 long start = cursor.getLong(0);
-                List<double[]> decoded = decodeBinning(cursor, 2, valueKey, start);
+                var decoded = decodeBinning(cursor, 2, valueKey, start);
                 if (decoded.isEmpty()) {
                     if (!cursor.isNull(1)) {
                         double value = cursor.getDouble(1);
                         if (value >= min && value <= max) put(rows, metric, start / 1000L, offset, value);
                     }
                 } else {
-                    for (double[] sample : decoded) {
-                        if (sample[1] >= min && sample[1] <= max) {
-                            put(rows, metric, (long) sample[0] / 1000L, offset, sample[1]);
+                    for (var sample : decoded) {
+                        if (sample.value() >= min && sample.value() <= max) {
+                            put(rows, metric, sample.timeMs() / 1000L, offset, sample.value());
                         }
                     }
                 }
@@ -303,44 +296,17 @@ final class SamsungHealthDb {
         rows.put(time, new Row(metric, time, time, offset, value, List.of()));
     }
 
-    private static List<double[]> decodeBinning(Cursor cursor, int index, String valueKey, long fallbackStartMs) {
-        if (cursor.isNull(index)) return List.of();
+    static List<HealthBinning.Sample> decodeBinning(Cursor cursor, int index, String valueKey, long fallbackStartMs) {
         try {
-            String json;
-            int type = cursor.getType(index);
-            if (type == Cursor.FIELD_TYPE_BLOB) {
-                json = gunzip(cursor.getBlob(index));
-            } else if (type == Cursor.FIELD_TYPE_STRING) {
-                byte[] bytes = Base64.decode(cursor.getString(index), Base64.DEFAULT);
-                json = gunzip(bytes);
-            } else {
-                return List.of();
-            }
-            if (json == null || json.isBlank()) return List.of();
-            JSONArray array = new JSONArray(json);
-            var out = new ArrayList<double[]>(array.length());
-            for (int i = 0; i < array.length(); i++) {
-                JSONObject item = array.optJSONObject(i);
-                if (item == null || !item.has(valueKey)) continue;
-                double value = item.optDouble(valueKey, Double.NaN);
-                if (Double.isNaN(value) || Double.isInfinite(value)) continue;
-                long start = item.optLong("start_time", fallbackStartMs);
-                out.add(new double[]{start, value});
-            }
-            return out;
-        } catch (Throwable invalid) {
+            byte[] data = switch (cursor.getType(index)) {
+                case Cursor.FIELD_TYPE_BLOB -> cursor.getBlob(index);
+                case Cursor.FIELD_TYPE_STRING -> Base64.decode(cursor.getString(index), Base64.DEFAULT);
+                case Cursor.FIELD_TYPE_NULL, Cursor.FIELD_TYPE_INTEGER, Cursor.FIELD_TYPE_FLOAT -> null;
+                default -> null;
+            };
+            return HealthBinning.decode(data, valueKey, fallbackStartMs);
+        } catch (RuntimeException invalid) {
             return List.of();
-        }
-    }
-
-    private static String gunzip(byte[] blob) throws Exception {
-        if (blob == null || blob.length == 0) return null;
-        try (InputStream input = new GZIPInputStream(new ByteArrayInputStream(blob));
-             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[4096];
-            int count;
-            while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
-            return output.toString(StandardCharsets.UTF_8.name());
         }
     }
 

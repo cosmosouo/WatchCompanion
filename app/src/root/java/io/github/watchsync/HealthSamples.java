@@ -18,6 +18,8 @@ final class HealthSamples {
         int bit() { return 1 << ordinal(); }
     }
 
+    static final int WORKOUTS = Metric.CALORIES.bit() | Metric.EXERCISE.bit();
+
     record Point(long time, int offset, int value) { }
     record Stage(long start, long end, int type) { }
     record Sleep(int asleep, int light, int deep, int rem, int awake, int wakeCount, List<Stage> stages) { }
@@ -26,12 +28,18 @@ final class HealthSamples {
     private HealthSamples() { }
 
     static boolean samsungWatch(String manufacturer, String model) {
-        if (manufacturer != null && !manufacturer.isBlank() && !"samsung".equalsIgnoreCase(manufacturer.strip())) return false;
-        if (model != null) {
-            String name = model.strip().toUpperCase(Locale.ROOT);
-            if (name.startsWith("GALAXY WATCH") || name.matches("SM-(R[89][0-9]{2}|L[0-9]{3})[A-Z0-9]*")) return true;
-        }
-        return manufacturer != null && "samsung".equalsIgnoreCase(manufacturer.strip());
+        return samsungWatch(manufacturer, model, false);
+    }
+
+    static boolean samsungWatch(String manufacturer, String model, boolean watchCategory) {
+        String vendor = manufacturer == null ? "" : manufacturer.strip().toUpperCase(Locale.ROOT);
+        boolean samsung = vendor.equals("SAMSUNG") || vendor.equals("SAMSUNG ELECTRONICS")
+                || vendor.equals("SAMSUNG ELECTRONICS CO., LTD.") || vendor.equals("SAMSUNG ELECTRONICS CO., LTD");
+        if (!vendor.isEmpty() && !samsung) return false;
+        if (model == null || model.isBlank()) return watchCategory && samsung;
+        String name = model.strip().toUpperCase(Locale.ROOT);
+        return name.startsWith("GALAXY WATCH") || name.startsWith("SAMSUNG GALAXY WATCH")
+                || name.matches("SM-(R[89][0-9]{2}|L[0-9]{3})[A-Z0-9]*(?:/[A-Z0-9]+)?");
     }
 
     static int samsungSleepStage(int value) {
@@ -44,14 +52,41 @@ final class HealthSamples {
         };
     }
 
+    private enum ExerciseType {
+        WALKING(1001, 2), RUNNING(1002, 1), CLIMBING_STAIRS(1006, 301), TRACK_RUN(1007, 208),
+        BASEBALL(2001, 603), SOFTBALL(2002, 604), BASKETBALL(4003, 19), SOCCER(4004, 600),
+        HANDBALL(4005, 611), VOLLEYBALL(5001, 602), BEACH_VOLLEYBALL(5002, 617),
+        TENNIS(6002, 609), BADMINTON(6003, 608), BALLET(8001, 402), BALLROOM_DANCE(8003, 411),
+        PILATES(9001, 305), YOGA(9002, 12), ROPE_SKIPPING(10002, 14), CYCLING(11007, 6),
+        HIKING(13001, 15), ROCK_CLIMBING(13002, 200), EXERCISE_BIKE(15003, 7),
+        ROWING_MACHINE(15004, 13), ELLIPTICAL_TRAINER(15006, 11), STAIR_MACHINE(15007, 300);
+
+        final int samsung;
+        final int xiaomi;
+
+        ExerciseType(int samsung, int xiaomi) {
+            this.samsung = samsung;
+            this.xiaomi = xiaomi;
+        }
+    }
+
     static int samsungExercise(int value) {
-        return switch (value) {
-            case 1001 -> 2;
-            case 1002 -> 1;
-            case 11007 -> 6;
-            case 13001 -> 15;
-            default -> 0;
-        };
+        for (ExerciseType type : ExerciseType.values()) if (type.samsung == value) return type.xiaomi;
+        return 0;
+    }
+
+    static boolean validXiaomiExercise(double value) {
+        for (ExerciseType type : ExerciseType.values()) if (type.xiaomi == value) return true;
+        return false;
+    }
+
+    static Row workout(Metric metric, long start, long end, int offset, Number raw) {
+        if (raw == null || start <= 0 || end <= start || end - start > 86_400 || !validOffset(offset)) return null;
+        double value = raw.doubleValue();
+        if (metric == Metric.EXERCISE && value == raw.intValue()) value = samsungExercise(raw.intValue());
+        else if (metric != Metric.CALORIES) return null;
+        if (!Double.isFinite(value) || value <= 0 || value > 20_000) return null;
+        return new Row(metric, start, end, offset, value, List.of());
     }
 
     static final class StepIntervals {

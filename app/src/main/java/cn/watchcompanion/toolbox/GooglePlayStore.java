@@ -71,8 +71,7 @@ final class GooglePlayStore {
             if (error instanceof PlayException.AppNotPurchased || error instanceof PlayException.Unauthorized || error instanceof PlayException.RequiresAccount) throw new IOException("Google Play 未向本次匿名会话提供此应用");
             if (error instanceof PlayException.RateLimited) throw new IOException("Google Play 请求过于频繁，请稍后重试");
             if (error instanceof PlayException.NoFilesAvailable) throw new IOException("Google Play 暂未提供可下载的文件");
-            if (error instanceof java.net.SocketTimeoutException || error instanceof java.net.UnknownHostException || error instanceof java.net.ConnectException) throw new IOException("未能连接 Google Play 官方服务器");
-            throw new IOException("未能从 Google Play 取得数据，请检查网络或切换来源");
+            throw new IOException("未能从 Google Play 取得数据，请检查网络或切换来源", error);
         }
     }
 }

@@ -27,16 +27,27 @@ final class HealthExchange {
     private final ScheduledExecutorService work = Executors.newSingleThreadScheduledExecutor();
     private long generation = java.util.concurrent.ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE / 2);
     private long lastScan = -1;
+    private long lastSupplement = -1;
+    private long lastForegroundScan = -1;
+    private boolean watchMissing;
+    private int supplementMask;
+    private int priorWritten;
+    private boolean priorDelivered;
     private boolean requested;
     private boolean wakeScheduled;
     private long scanUntil;
     private long validUntil;
     private boolean partial;
+    private int incompleteMask;
+    private boolean unsupportedExercise;
     private int enabledMask;
     private String status = "waiting";
     private HealthCapture capture;
     private HealthCapture.Delivery delivery = new HealthCapture.Delivery();
     private List<Row> rows = List.of();
+    private final int[] metricReads = new int[Metric.values().length];
+    private final int[] metricWrites = new int[Metric.values().length];
+    private final int[] metricFailures = new int[Metric.values().length];
 
     HealthExchange(SharedPreferences state, Runnable wakeSource, Runnable wakeTarget) {
         this.state = state;
@@ -57,6 +68,8 @@ final class HealthExchange {
         enabledMask = saved ? allowed : 0;
         clear();
         lastScan = -1;
+        lastSupplement = -1;
+        lastForegroundScan = -1;
         requested = enabledMask != 0;
         status = "waiting";
         DiagnosticLog.health("configure", "mask=" + enabledMask + ", saved=" + saved);
@@ -70,18 +83,27 @@ final class HealthExchange {
         if (!session.record(reading, identity, SystemClock.elapsedRealtime()) || enabledMask == 0) return;
         clear();
         lastScan = -1;
+        lastSupplement = -1;
+        lastForegroundScan = -1;
         requested = true;
         status = "waiting";
         signalSource();
     }
 
-    synchronized void requestOnOpen() {
+    synchronized void requestOnOpen(boolean source) {
         long now = SystemClock.elapsedRealtime();
         discardExpired(now);
+        if (source && canSupplement(now)) return;
         if (enabledMask != 0 && rows.isEmpty() && (lastScan < 0 || now - lastScan >= OPEN_INTERVAL)) {
             requested = true;
             signalSource();
         }
+    }
+
+    private boolean canSupplement(long elapsed) {
+        return incompleteMask != 0 && (incompleteMask & ~HealthSamples.WORKOUTS) == 0
+                && ("source_partial".equals(status) || "source_error".equals(status))
+                && (lastSupplement < 0 || elapsed - lastSupplement >= OPEN_INTERVAL);
     }
 
     synchronized void sourceChanged() {
@@ -92,23 +114,44 @@ final class HealthExchange {
     }
 
     synchronized Bundle sourceRequest(String identity) {
+        return sourceRequest(identity, false);
+    }
+
+    synchronized Bundle sourceRequest(String identity, boolean foreground) {
         int mask = enabledMask;
         if (mask == 0) return Bundle.EMPTY;
         long elapsed = SystemClock.elapsedRealtime();
         discardExpired(elapsed);
         if (!session.matches(true, identity, elapsed)) return Bundle.EMPTY;
-        if (!requested || capture != null || !rows.isEmpty()) return Bundle.EMPTY;
-        if (lastScan >= 0 && elapsed - lastScan < SCAN_INTERVAL) {
+        if (capture != null || !rows.isEmpty()) return Bundle.EMPTY;
+        boolean recover = foreground && watchMissing
+                && (lastForegroundScan < 0 || elapsed - lastForegroundScan >= OPEN_INTERVAL);
+        boolean supplement = !requested && foreground && canSupplement(elapsed);
+        if (!requested && !supplement && !recover) return Bundle.EMPTY;
+        if (!supplement && !recover && lastScan >= 0 && elapsed - lastScan < SCAN_INTERVAL) {
             signalSource();
             return Bundle.EMPTY;
         }
-        requested = false;
-        lastScan = elapsed;
+        if (supplement) {
+            mask = incompleteMask;
+            int written = priorWritten + delivery.written();
+            boolean delivered = "source_partial".equals(status);
+            clearDelivery();
+            priorWritten = written;
+            priorDelivered = delivered;
+            supplementMask = mask;
+            lastSupplement = elapsed;
+        } else {
+            clear();
+            requested = false;
+            lastScan = elapsed;
+            if (foreground) lastForegroundScan = elapsed;
+        }
         long now = System.currentTimeMillis() / 1000;
         scanUntil = elapsed + REQUEST_TTL;
         capture = new HealthCapture(mask, now);
         status = "reading";
-        DiagnosticLog.health("read_start", "mask=" + mask);
+        DiagnosticLog.health(supplement ? "workout_read_start" : "read_start", "mask=" + mask + ", foreground=" + foreground);
         long current = generation;
         work.schedule(() -> expire(current), REQUEST_TTL, TimeUnit.MILLISECONDS);
         var request = new Bundle();
@@ -133,20 +176,32 @@ final class HealthExchange {
 
     synchronized boolean sourceFinished(Bundle receipt) {
         if (!validSource(receipt)) return false;
+        int requestedMetrics = supplementMask == 0 ? enabledMask : supplementMask;
+        int previous = priorWritten;
+        boolean delivered = priorDelivered;
         if (!receipt.getBoolean("success")) {
-            clear();
-            status = "source_error";
-            DiagnosticLog.health("read_failed", "source_error");
-            signalSource();
+            readFailed();
             return true;
         }
         List<Row> incoming = capture.complete(receipt.getInt("count", -1));
         if (incoming == null) return false;
-        clear();
-        partial = receipt.getBoolean("partial");
-        DiagnosticLog.health("read_finished", "rows=" + incoming.size() + ", partial=" + partial);
+        clearDelivery();
+        priorWritten = previous;
+        priorDelivered = delivered;
+        for (Row row : incoming) metricReads[row.metric().ordinal()]++;
+        if ((requestedMetrics & Metric.EXERCISE.bit()) != 0) {
+            unsupportedExercise = receipt.getBoolean("unsupportedExercise");
+        }
+        incompleteMask = receipt.getInt("incompleteMask") & requestedMetrics;
+        partial = receipt.getBoolean("partial") || incompleteMask != 0;
+        DiagnosticLog.health("read_finished", "rows=" + incoming.size() + ", partial=" + partial
+                + ", incompleteMask=" + incompleteMask);
         if (incoming.isEmpty()) {
-            status = partial ? "source_error" : "no_records";
+            watchMissing = !priorDelivered && receipt.getBoolean("watchMissing") && incompleteMask == enabledMask;
+            if (watchMissing) status = "watch_missing";
+            else if (priorDelivered) status = partial ? "source_partial" : "written";
+            else status = partial ? "source_error" : "no_records";
+            reportMetrics();
             signalSource();
             return true;
         }
@@ -159,6 +214,20 @@ final class HealthExchange {
         return true;
     }
 
+    private void readFailed() {
+        int missing = supplementMask;
+        int previous = priorWritten;
+        boolean delivered = priorDelivered;
+        clearDelivery();
+        priorWritten = previous;
+        priorDelivered = delivered;
+        incompleteMask = missing;
+        partial = missing != 0;
+        status = delivered ? "source_partial" : "source_error";
+        DiagnosticLog.health("read_failed", status);
+        signalSource();
+    }
+
     private boolean validSource(Bundle request) {
         return request != null && capture != null && request.getLong("generation", -1) == generation
             && scanUntil > SystemClock.elapsedRealtime() && enabledMask != 0
@@ -167,7 +236,9 @@ final class HealthExchange {
 
     private synchronized void expire(long target) {
         if (target != generation) return;
-        if (scanUntil > 0 || !rows.isEmpty()) {
+        if (capture != null) {
+            readFailed();
+        } else if (!rows.isEmpty()) {
             clear();
             status = "waiting";
             signalSource();
@@ -175,10 +246,7 @@ final class HealthExchange {
     }
 
     private void discardExpired(long now) {
-        if (capture != null && now >= scanUntil || !rows.isEmpty() && now >= validUntil) {
-            clear();
-            status = "waiting";
-        }
+        if (capture != null && now >= scanUntil || !rows.isEmpty() && now >= validUntil) expire(generation);
     }
 
     private void signalSource() {
@@ -195,12 +263,22 @@ final class HealthExchange {
         }, delay, TimeUnit.MILLISECONDS);
     }
 
+    private int pageEnd() {
+        int cursor = delivery.cursor();
+        Metric metric = rows.get(cursor).metric();
+        if (metric == Metric.EXERCISE) return cursor + 1;
+        int limit = delivery.end(rows.size());
+        int end = cursor + 1;
+        while (end < limit && rows.get(end).metric() == metric) end++;
+        return end;
+    }
+
     synchronized Bundle pending(String identity) {
         discardExpired(SystemClock.elapsedRealtime());
         signalSource();
         int cursor = delivery.cursor();
         if (rows.isEmpty() || !validate(generation, cursor, identity)) return Bundle.EMPTY;
-        int end = delivery.end(rows.size());
+        int end = pageEnd();
         var page = new ArrayList<Bundle>();
         for (Row row : rows.subList(cursor, end)) page.add(encode(row));
         Bundle result = new Bundle();
@@ -221,29 +299,69 @@ final class HealthExchange {
         if (page == null || page.getInt("attempt", -1) != delivery.attempt()
                 || !validate(page.getLong("generation"), page.getInt("cursor"), page.getString("session"))) return;
         boolean success = page.getBoolean("success");
-        delivery.acknowledge(rows.size(), success, page.getInt("written"));
+        int metric = rows.get(delivery.cursor()).metric().ordinal();
+        int previousWritten = delivery.written();
+        int previousFailed = delivery.failed();
+        delivery.acknowledge(pageEnd(), success, success ? page.getInt("written") : 0);
+        metricWrites[metric] += delivery.written() - previousWritten;
+        metricFailures[metric] += delivery.failed() - previousFailed;
         if (delivery.cursor() == rows.size()) {
-            if (delivery.failed() == rows.size()) status = "destination_error";
-            else status = partial || delivery.failed() != 0 ? "written_partial" : "written";
+            if (delivery.failed() == rows.size() && !priorDelivered) status = "destination_error";
+            else if (delivery.failed() != 0) status = "written_partial";
+            else status = partial ? "source_partial" : "written";
             DiagnosticLog.health("write", status + ", written=" + delivery.written() + ", failed=" + delivery.failed());
+            reportMetrics();
             rows = List.of();
             signalSource();
         } else {
-            status = success ? "pending" : "destination_error";
+            status = success || page.getInt("cursor") != delivery.cursor() ? "pending" : "retrying";
             if (!success) DiagnosticLog.health("write_failed", "cursor=" + delivery.cursor() + ", failed=" + delivery.failed());
         }
+    }
+
+    private void reportMetrics() {
+        StringBuilder report = new StringBuilder("read/written/failed");
+        for (Metric metric : Metric.values()) {
+            if ((enabledMask & metric.bit()) == 0) continue;
+            int index = metric.ordinal();
+            report.append(' ').append(metric.name()).append('=').append(metricReads[index])
+                    .append('/').append(metricWrites[index]).append('/').append(metricFailures[index]);
+            if ((incompleteMask & metric.bit()) != 0) report.append("(partial)");
+        }
+        DiagnosticLog.health("metrics", report.toString());
     }
 
     synchronized Bundle status() {
         Bundle result = new Bundle();
         long now = SystemClock.elapsedRealtime();
         result.putString("status", enabledMask != 0 && !session.approves(now) ? session.waiting(now) : status);
-        result.putInt("written", delivery.written());
+        result.putInt("written", priorWritten + delivery.written());
+        result.putInt("failed", delivery.failed());
+        result.putBoolean("sourcePartial", partial);
+        result.putInt("incompleteMask", incompleteMask);
+        result.putIntArray("metricReads", metricReads.clone());
+        result.putBoolean("unsupportedExercise", unsupportedExercise);
+        result.putIntArray("metricWrites", metricWrites.clone());
+        result.putIntArray("metricFailures", metricFailures.clone());
         return result;
     }
 
     private void clear() {
+        unsupportedExercise = false;
+        java.util.Arrays.fill(metricReads, 0);
+        java.util.Arrays.fill(metricWrites, 0);
+        java.util.Arrays.fill(metricFailures, 0);
+        clearDelivery();
+    }
+
+    private void clearDelivery() {
         generation++;
+        watchMissing = false;
+        priorWritten = 0;
+        priorDelivered = false;
+        supplementMask = 0;
+        partial = false;
+        incompleteMask = 0;
         scanUntil = 0;
         capture = null;
         validUntil = 0;

@@ -22,7 +22,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import rikka.shizuku.Shizuku;
 
 public final class MainActivity extends Activity {
-    private static final int PICK=31, SOURCES=32, SHIZUKU=33;
+    private static final int PICK=31, SOURCES=32;
+    private static int nextAuthRequest = 10000;
     private enum ShizukuTask { PERMISSIONS, KEEP_ALIVE, FORCE_STOP, TOGGLE_LISTENER }
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService workers=Executors.newFixedThreadPool(3);
@@ -46,7 +47,8 @@ public final class MainActivity extends Activity {
     private Runnable reopenSheet;
     private Button grantButton;
     private int activeTab = 0, previousTab = -1, workPercent = -1;
-    private boolean busy, waitingAuth, binding, executing, serviceAttached, restoringScroll;
+    private boolean busy, binding, executing, serviceAttached, restoringScroll;
+    private int pendingAuthRequest;
     private String pickId, workLabel=""; private AtomicBoolean cancellation;
     private Shizuku.UserServiceArgs serviceArgs;
     private ShizukuTask pendingShizukuTask = ShizukuTask.PERMISSIONS;
@@ -270,7 +272,7 @@ public final class MainActivity extends Activity {
                 }
         );
         optionsCard.addView(fallback, CompanionUi.MATCH, CompanionUi.WRAP);
-        optionsCard.addView(u.type("三个商店都没有合适的安装包时，查询 Aptoide 的三星健康、三星智能穿戴、健康监测器和 S 换机助手。也可在「换源查找」里单次查询。", 13, u.muted, 400));
+        optionsCard.addView(u.type("三个商店都没有合适的安装包或历史库首屏无结果时，查询 Aptoide 的三星健康、三星智能穿戴、健康监测器和 S 换机助手。也可手动切换来源。", 13, u.muted, 400));
         u.gap(optionsCard, DesignTokens.SPACE_3);
         u.rule(optionsCard);
         u.gap(optionsCard, DesignTokens.SPACE_2);
@@ -397,7 +399,7 @@ public final class MainActivity extends Activity {
         meter.setIndeterminate(workPercent < 0);
         if (workPercent >= 0) meter.setProgress(workPercent);
     }
-    private boolean free() { if (!busy && !waitingAuth) return true; note("请等待当前操作完成"); return false; }
+    private boolean free() { if (!busy && pendingAuthRequest == 0) return true; note("请等待当前操作完成"); return false; }
     private void begin(String label, boolean canCancel) {
         busy = true; workLabel = label; workPercent = -1; cancellation = canCancel ? new AtomicBoolean() : null; render();
     }
@@ -455,13 +457,13 @@ public final class MainActivity extends Activity {
                 ? store.label + "（国际区）" : store.label;
         View sourceRow = u.linkRow(hero, R.drawable.ic_layers, u.tr("更新源"), storeLabel, this::storeSheet);
         u.controls.pad(sourceRow, 0, 10, 0, 4);
-        availability(sourceRow, !busy && !waitingAuth);
+        availability(sourceRow, !busy && pendingAuthRequest == 0);
         u.rule(hero);
         InstallerEngine.Mode installerMode = InstallerEngine.savedMode(this);
         View installerRow = u.linkRow(hero, R.drawable.ic_shield, u.tr("安装器"),
                 u.tr(installerMode.labelZh), this::installerSheet);
         u.controls.pad(installerRow, 0, 8, 0, 2);
-        availability(installerRow, !busy && !waitingAuth);
+        availability(installerRow, !busy && pendingAuthRequest == 0);
         if (transfers.paused() != null) drawPaused(transfers.paused());
         if (transfers.pending() != null) drawPending();
         drawAppGroup(u.tr("必装"), Catalog.REQUIRED);
@@ -628,7 +630,7 @@ public final class MainActivity extends Activity {
         }
         if (issues.containsKey(id)) {
             u.gap(label, 5);
-            label.addView(u.controls.statusPill("检查失败，点此查看", u.warning, u.warningSoft), CompanionUi.WRAP, CompanionUi.WRAP);
+            label.addView(u.controls.statusPill(u.tr("检查失败，点此查看"), u.warning, u.warningSoft), CompanionUi.WRAP, CompanionUi.WRAP);
         } else if (release != null && release.listingOnly) {
             u.gap(label, 4);
             label.addView(u.type("此来源仅提供详情，可换源查找安装包", 12, u.tertiary, 400));
@@ -725,7 +727,7 @@ public final class MainActivity extends Activity {
         u.gap(sheet.body, DesignTokens.SPACE_3);
         AppAction action = rowAction(id, local, release);
         sheet.action(R.drawable.ic_update, u.tr(action.label), sourceLabel(id), () -> appAction(id, action, release));
-        sheet.action(R.drawable.ic_history, u.tr("历史版本回退"), HistoryCatalog.Source.saved(this).label + " · " + u.tr("查看并下载历史版本 APK"),
+        sheet.action(R.drawable.ic_history, u.tr("历史版本回退"), HistoryCatalog.Source.saved(this).forPackage(id).label + " · " + u.tr("查看并下载历史版本 APK"),
                 () -> HistorySheet.show(historyHost, id, HistoryCatalog.Source.saved(this)));
         if (pluginSource(id).isEmpty() && action != AppAction.SOURCE) sheet.action(R.drawable.ic_layers, u.tr("换源查找"), "检查其他来源的可下载版本", () -> findDownloads(id));
         if (Catalog.listed(id)) mirrorAction(sheet, id);
@@ -828,7 +830,7 @@ public final class MainActivity extends Activity {
             workers.execute(() -> {
                 Catalog.Release result = null; String problem = null;
                 try { result = Catalog.checkPreferred(getApplicationContext(), id, source, store, installedCode); }
-                catch (Exception e) { problem = error(e); }
+                catch (Exception e) { problem = NetworkErrors.message(e, I18n.resolve(getApplicationContext())); }
                 final Catalog.Release found = result; final String reason = problem;
                 ui(() -> {
                     if (found != null) {
@@ -838,7 +840,7 @@ public final class MainActivity extends Activity {
                         }
                         releases.put(id, found); issues.remove(id); ok[0]++;
                     }
-                    else { releases.remove(id); issues.put(id, "检查失败 · " + reason); }
+                    else { releases.remove(id); issues.put(id, u.tr("检查失败") + " · " + reason); }
                     if (--pending[0] == 0) {
                         if (includesStore) apps.prefs.edit().putLong("checked." + store.key, System.currentTimeMillis()).apply();
                         finishWork(); note("已取得 " + ok[0] + " / " + count + " 项来源信息");
@@ -863,7 +865,7 @@ public final class MainActivity extends Activity {
         for (Catalog.Store store : choices) workers.execute(() -> {
             Catalog.Release found = null; String reason = "";
             try { found = Catalog.check(getApplicationContext(), id, "", store, code); }
-            catch (Exception e) { reason = error(e); }
+            catch (Exception e) { reason = NetworkErrors.message(e, I18n.resolve(getApplicationContext())); }
             final Catalog.Release result = found; final String problem = reason;
             ui(() -> {
                 if (result != null) files.put(store, result); else problems.put(store, problem);
@@ -882,7 +884,7 @@ public final class MainActivity extends Activity {
             String version = file.name.isEmpty() ? "版本待核对" : file.name;
             if (file.code > 0) version = file.name.isEmpty() ? "版本号 " + file.code : file.name + "（" + file.code + "）";
             AppAction action = rowAction(id, apps.installed(id), file);
-            if (file.listingOnly) sheet.step(store.label, "仅提供商品详情");
+            if (file.listingOnly) sheet.step(store.label, u.tr("此来源仅提供详情"));
             else if (action == AppAction.RECHECK) sheet.step(store.label, version + " · 本机已是该版本或更高");
             else sheet.action(R.drawable.ic_update, "从" + store.label + "下载", version, () -> requestDownload(id, file, store.label));
         }
@@ -965,7 +967,7 @@ public final class MainActivity extends Activity {
             } catch (CancellationException e) {
                 ui(() -> { finishWork(); note("已取消"); });
             } catch (Exception e) {
-                ui(() -> { finishWork(); message("继续下载失败", error(e)); });
+                ui(() -> { finishWork(); message(u.tr("继续下载失败"), NetworkErrors.message(e, u.language)); });
             }
         });
     }
@@ -985,18 +987,19 @@ public final class MainActivity extends Activity {
         }catch(CancellationException e){ui(()->{finishWork();note("已取消");});}
         catch(Exception e){ui(()->{finishWork();
             if (uri == null && pluginSource(id).isEmpty()) {
-                u.modal("下载未完成", error(e))
+                u.modal(u.tr("下载未完成"), NetworkErrors.message(e, u.language))
                         .negative("关闭", null)
                         .positive("换源查找", () -> findDownloads(id, release.store == null ? selectedStore() : release.store))
                         .show();
             }
-            else message("安装包处理结果",error(e));});}});
+            else message("安装包处理结果", uri == null ? NetworkErrors.message(e, u.language) : error(e));});}});
     }
     private void installReady(){
         if(!free())return;File f=transfers.pending();if(f==null){note("暂存文件已清理，请重新下载");render();return;}
         boolean allowDowngrade = apps.prefs.getBoolean("ready.downgrade", false);
-        begin("正在核对待安装文件…",false);workers.execute(()->{try{apps.verify(f,apps.prefs.getString("ready.id",""),null,allowDowngrade);ui(()->{finishWork();launchInstaller();});}
-            catch(Exception e){ui(()->{transfers.discard();finishWork();message("安装包处理结果",error(e));});}});
+        String packageId = apps.prefs.getString("ready.id", "");
+        begin("正在核对待安装文件…",false);workers.execute(()->{try{apps.verify(f,packageId,null,allowDowngrade);ui(()->{finishWork();launchInstaller();});}
+            catch(Exception e){ui(()->{transfers.discardIfCurrent(f.getName(), packageId);finishWork();message("安装包处理结果",error(e));});}});
     }
     private void launchInstaller(){
         File f=transfers.pending();if(f==null){render();return;}
@@ -1021,7 +1024,7 @@ public final class MainActivity extends Activity {
                 try {
                     InstallerEngine.install(this, f, id, mode, allowDowngrade);
                     if (mode == InstallerEngine.Mode.ROOT) {
-                        transfers.discard();
+                        transfers.discardIfCurrent(f.getName(), id);
                     }
                     ui(() -> {
                         finishWork();
@@ -1255,7 +1258,7 @@ public final class MainActivity extends Activity {
                         onToggleNotificationListener(id, component, targetState, trusted, shizukuStatus));
                 toggle.setContentDescription(displayTitle + " 通知使用权");
                 toggle.setMinimumWidth(u.dp(DesignTokens.TOUCH_MIN));
-                toggle.setEnabled(!busy && !waitingAuth);
+                toggle.setEnabled(!busy && pendingAuthRequest == 0);
                 row.addView(toggle, CompanionUi.WRAP, CompanionUi.WRAP);
             }
         }
@@ -1336,7 +1339,7 @@ public final class MainActivity extends Activity {
         for (String id : selectable) {
             if (apps.prefs.getBoolean("selected." + id, true)) { selected = true; break; }
         }
-        availability(grantButton, status >= 2 && selected && !busy && !waitingAuth);
+        availability(grantButton, status >= 2 && selected && !busy && pendingAuthRequest == 0);
     }
 
     private void reviewTrust(String id){PackageInfo p=apps.installed(id);Set<String> certs=Apps.signatures(p,false);
@@ -1364,9 +1367,32 @@ public final class MainActivity extends Activity {
                 .show();
     }
     private final Shizuku.OnBinderReceivedListener binderReady=()->ui(this::render);
-    private final Shizuku.OnBinderDeadListener binderLost=()->ui(()->{if(binding&&!executing){unbindFailed("Shizuku 已停止，请重新启动");}else render();});
+    private final Runnable authTimeout = () -> {
+        if (pendingAuthRequest != 0) authFailed("等待 Shizuku 授权超时，请重试。");
+    };
+    private int beginAuthWait() {
+        pendingAuthRequest = nextAuthRequest++;
+        main.postDelayed(authTimeout, 60000);
+        render();
+        return pendingAuthRequest;
+    }
+    private void endAuthWait() {
+        pendingAuthRequest = 0;
+        main.removeCallbacks(authTimeout);
+    }
+    private void authFailed(String reason) {
+        endAuthWait();
+        render();
+        message(u.tr("授权请求失败"), u.tr(reason));
+    }
+    private final Shizuku.OnBinderDeadListener binderLost = () -> ui(() -> {
+        if (pendingAuthRequest != 0) authFailed("Shizuku 已停止，请重新启动");
+        else if (binding && !executing) unbindFailed("Shizuku 已停止，请重新启动");
+        else render();
+    });
     private final Shizuku.OnRequestPermissionResultListener permissionResult=(request,result)->ui(()->{
-        if(request!=SHIZUKU || !waitingAuth)return;waitingAuth=false;
+        if (pendingAuthRequest == 0 || request != pendingAuthRequest) return;
+        endAuthWait();
         if(result==PackageManager.PERMISSION_GRANTED)bindServiceForAccess();else {render();message("Shizuku 未授权","请在 Shizuku 的已授权应用页面允许星表互联，然后再次配置。");}});
     private void startAccess(){
         if(!free())return;accessSelection=new ArrayList<>();
@@ -1401,9 +1427,9 @@ public final class MainActivity extends Activity {
         if (state == 2) {
             try {
                 if (Shizuku.shouldShowRequestPermissionRationale()) { openShizuku(); return; }
-                waitingAuth = true; render(); Shizuku.requestPermission(SHIZUKU);
+                Shizuku.requestPermission(beginAuthWait());
             } catch (RuntimeException e) {
-                waitingAuth = false; render(); message("授权请求失败", error(e));
+                authFailed(error(e));
             }
             return;
         }
@@ -1414,19 +1440,21 @@ public final class MainActivity extends Activity {
         for (KeepAliveEngine.PackageStatus item : keepAliveStatuses) {
             previous.put(item.packageName, item);
         }
-        List<String> targets = KeepAliveEngine.targetPackages(apps, true);
+        List<String> targets = KeepAliveEngine.statusTargets(apps, EditionCapabilities.isRootKeepAliveSupported()
+                && KeepAliveEngine.isXiaomiOrHyperOs(this));
         List<KeepAliveEngine.PackageStatus> fresh = new ArrayList<>();
         for (String pkg : targets) {
-            boolean whitelisted = KeepAliveEngine.isIgnoringBatteryOptimizations(this, pkg);
+            Boolean whitelisted = KeepAliveEngine.batteryWhitelistStatus(this, pkg);
             KeepAliveEngine.PackageStatus old = previous.get(pkg);
             String policy = old == null ? "" : old.powerKeeperPolicy;
             KeepAliveEngine.FreezeState freeze = old == null ? KeepAliveEngine.FreezeState.UNKNOWN : old.freezeState;
-            fresh.add(new KeepAliveEngine.PackageStatus(pkg, apps.title(pkg), true, whitelisted, policy, freeze));
+            fresh.add(new KeepAliveEngine.PackageStatus(pkg, apps.title(pkg), true, whitelisted, policy, freeze,
+                    old == null ? null : old.hyperOsAccess));
         }
         keepAliveStatuses = fresh;
         return fresh;
     }
-    private void refreshKeepAliveStatus(boolean queryRoot) {
+    void refreshKeepAliveStatus(boolean queryRoot) {
         if (!free()) return;
         if (!queryRoot) {
             currentKeepAliveStatuses();
@@ -1454,6 +1482,31 @@ public final class MainActivity extends Activity {
                 } else {
                     message("状态检测未完成", err);
                 }
+            });
+        });
+    }
+    void runBackgroundRepair(String pkg, Callable<String> repair) {
+        runAppRepair(pkg, "正在检查并复核后台设置…", "后台设置复核结果", repair);
+    }
+    void runAppRepair(String pkg, String progressLabel, String resultTitle, Callable<String> repair) {
+        if (!free()) return;
+        begin(u.tr(progressLabel), false);
+        workers.execute(() -> {
+            String report;
+            try {
+                report = repair.call();
+            } catch (Exception failure) {
+                report = "未能完成核验：" + error(failure);
+            }
+            String result = report;
+            ui(() -> {
+                if (keepAliveStatuses.stream().anyMatch(status -> pkg.equals(status.packageName))) {
+                    keepAliveStatuses = Collections.emptyList();
+                }
+                finishWork();
+                u.modal(u.tr(resultTitle), u.tr(result))
+                        .negative(u.tr("打开应用设置"), () -> details(pkg))
+                        .positive(u.tr("知道了"), null).show();
             });
         });
     }

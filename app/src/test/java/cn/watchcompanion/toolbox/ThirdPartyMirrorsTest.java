@@ -111,6 +111,90 @@ public class ThirdPartyMirrorsTest {
         assertFalse(AptoideStore.allowed("https://pool.apk.aptoide.com.example.org/source/app.apk"));
     }
 
+    private HistoryCatalog.VersionEntry selectHistory(JSONObject details) throws Exception {
+        JSONObject item = details.getJSONObject("nodes").getJSONObject("meta").getJSONObject("data").put("id", 78008919);
+        JSONObject listing = new JSONObject(item.toString());
+        listing.getJSONObject("file").remove("path");
+        listing.getJSONObject("file").remove("signature");
+        JSONObject wrong = new JSONObject(listing.toString()).put("package", Catalog.WEAR);
+        JSONObject untrusted = new JSONObject(listing.toString());
+        untrusted.getJSONObject("file").put("vercode", 100).getJSONObject("malware").put("rank", "WARNING");
+        CatalogText.reply = new JSONObject().put("info", new JSONObject().put("status", "OK"))
+                .put("list", new JSONArray().put(wrong).put(untrusted).put(listing).put(listing)).toString();
+        HistoryCatalog.Page page = HistoryCatalog.fetch(Catalog.HEALTH, HistoryCatalog.Source.APTOIDE, 0);
+        assertEquals(1, page.items.size());
+        assertNull(page.nextOffset);
+        assertEquals("https://ws75.aptoide.com/api/7/listAppVersions/package_name=" + Catalog.HEALTH + "/limit=20/offset=0",
+                CatalogText.requests.get(0));
+        CatalogText.reply = details.toString();
+        return page.items.get(0);
+    }
+
+    @Test public void historicalVersionResolvesExactIdOnDemandWithMirrorChecks() throws Exception {
+        Catalog.Release selected = HistoryCatalog.toRelease(selectHistory(response(Catalog.HEALTH)));
+        assertEquals(1, CatalogText.requests.size());
+        assertTrue(selected.allowDowngrade);
+        assertTrue(selected.mirrorFile());
+        Catalog.Release resolved = selected.download();
+        assertEquals("https://ws75.aptoide.com/api/7/app/get/app_id=78008919", CatalogText.requests.get(1));
+        assertEquals(1203, resolved.code);
+        assertTrue(resolved.allowDowngrade);
+        assertEquals(Catalog.Store.APTOIDE, resolved.store);
+        assertTrue(AptoideStore.allowed(resolved.url));
+        assertFalse(resolved.storeFileFor(Catalog.HEALTH));
+    }
+
+    @Test public void conflictingPublisherDoesNotHideCompatibleListingAndResolutionRequiresSignature() throws Exception {
+        JSONObject details = response(Catalog.HEALTH);
+        JSONObject app = details.getJSONObject("nodes").getJSONObject("meta").getJSONObject("data").put("id", 705);
+        JSONObject wrong = new JSONObject(app.toString()).put("id", 704);
+        wrong.getJSONObject("file").getJSONObject("signature").put("sha1", "wrong");
+        app.getJSONObject("file").remove("signature");
+        CatalogText.reply = new JSONObject().put("info", new JSONObject().put("status", "OK"))
+                .put("list", new JSONArray().put(wrong).put(app)).toString();
+        var page = AptoideStore.history(Catalog.HEALTH, 0);
+        assertEquals(1, page.items.size());
+        assertEquals("705", page.items.get(0).shortId);
+        CatalogText.reply = details.toString();
+        assertThrows(IOException.class, () -> HistoryCatalog.toRelease(page.items.get(0)).download());
+    }
+
+    @Test public void haisMissingPageIndexAdvancesFromPreviousOffsetAndRejectsEmptyIds() throws Exception {
+        var record = new JSONObject().put("packages", Catalog.HEALTH).put("id", "old")
+                .put("minSdkVersion", 26).put("targetSdkVersion", 35);
+        var data = new JSONObject().put("pages", 3).put("records", new JSONArray().put(record)
+                .put(new JSONObject(record.toString()).put("id", JSONObject.NULL)));
+        var page = HistoryCatalog.parseHaisPage(Catalog.HEALTH, data, 20);
+        assertEquals(1, page.items.size());
+        assertEquals(26, page.items.get(0).minSdk);
+        assertEquals(Integer.valueOf(22), page.nextOffset);
+        assertNull(HistoryCatalog.parseHaisPage(Catalog.HEALTH, data, page.nextOffset).nextOffset);
+    }
+
+    @Test public void replacedHistoryItemsAndUnverifiedPublishersAreRejected() throws Exception {
+        JSONObject details = response(Catalog.HEALTH);
+        Catalog.Release selected = HistoryCatalog.toRelease(selectHistory(details));
+        JSONObject app = details.getJSONObject("nodes").getJSONObject("meta").getJSONObject("data");
+        app.put("id", 78008920);
+        CatalogText.reply = details.toString();
+        assertThrows(IOException.class, selected::download);
+        JSONObject file = app.put("id", 78008919).getJSONObject("file");
+        file.put("md5sum", "00000000000000000000000000000000");
+        CatalogText.reply = details.toString();
+        assertThrows(IOException.class, selected::download);
+        file.put("md5sum", "0123456789abcdef0123456789abcdef").getJSONObject("signature").put("sha1", "invalid");
+        CatalogText.reply = details.toString();
+        assertThrows(IOException.class, selected::download);
+        assertThrows(IOException.class, () -> AptoideStore.history(Catalog.OS, 0));
+        assertEquals(HistoryCatalog.Source.HAIS, HistoryCatalog.Source.APTOIDE.forPackage(Catalog.OS));
+    }
+
+    @Test public void wrongPackageInWandoujiaResponseFailsInsteadOfOfferingItsApk() throws Exception {
+        JSONObject result = new JSONObject().put("state", new JSONObject().put("code", 2000000L))
+                .put("data", new JSONObject().put("packageName", Catalog.WEAR));
+        assertThrows(IOException.class, () -> HistoryCatalog.parseWandoujiaPage(Catalog.HEALTH, result));
+    }
+
     @Test public void apkMirrorConfinementAndSingleApkChecksRejectArchivesAndLookalikeHosts() {
         assertTrue(ApkMirror.allowed("https://www.apkmirror.com/download/example.apk"));
         assertTrue(ApkMirror.allowed("https://download.apkmirror.com/path/example.apk"));

@@ -97,7 +97,7 @@ final class GuideSheets {
         card.addView(u.type(u.tr("一键保活与实时状态"), 16, u.ink, 650));
         u.gap(card, DesignTokens.SPACE_1);
         String intro = xiaomiRoot
-                ? "支持免 Root 通过 Shizuku 一键配置通用保活，或通过 Root 备份并设置 HyperOS 省电策略为「无限制」与检测进程冻结状态。"
+                ? "点击下方「刷新状态」可只读检查自启动、后台启动、锁屏显示、省电和冻结状态。Shizuku 通用保活或 Root 设置「无限制」将修改系统配置。"
                 : "支持免 Root 通过 Shizuku 一键加入电池白名单、允许后台运行并设为活跃分组。";
         card.addView(u.type(intro, 13, u.muted, 400));
 
@@ -117,11 +117,24 @@ final class GuideSheets {
                 card.addView(row, CompanionUi.MATCH, CompanionUi.WRAP);
                 row.addView(u.type(item.title, 14, u.ink, 600));
                 u.gap(row, DesignTokens.SPACE_1);
+                boolean allowed = Boolean.TRUE.equals(item.batteryWhitelisted);
+                boolean unknown = item.batteryWhitelisted == null;
                 TextView batteryPill = u.controls.statusPill(
-                        item.batteryWhitelisted ? "电池优化：已白名单" : "电池优化：受系统限制",
-                        item.batteryWhitelisted ? u.good : u.warning,
-                        item.batteryWhitelisted ? u.goodSoft : u.warningSoft);
+                        unknown ? "电池优化：未确认" : allowed ? "电池优化：已白名单" : "电池优化：受系统限制",
+                        unknown ? u.muted : allowed ? u.good : u.warning,
+                        unknown ? u.surface : allowed ? u.goodSoft : u.warningSoft);
                 row.addView(batteryPill, CompanionUi.WRAP, CompanionUi.WRAP);
+                if (item.hyperOsAccess != null) {
+                    u.gap(row, DesignTokens.SPACE_1);
+                    String time = android.text.format.DateUtils.formatDateTime(u.activity, item.hyperOsAccess.checkedAt,
+                            android.text.format.DateUtils.FORMAT_SHOW_TIME | android.text.format.DateUtils.FORMAT_SHOW_DATE);
+                    row.addView(u.type("上次检测 · " + time, 12, u.muted, 400));
+                    row.addView(u.type(item.hyperOsAccess.summary(), 13, u.ink, 500));
+                    if (Boolean.FALSE.equals(item.hyperOsAccess.lockScreen) && Catalog.plugin(item.packageName)) {
+                        row.addView(u.type("锁屏显示未开启。可在「Root 一键配对准备」中配置，或点此进入应用权限手动开启。", 12, u.muted, 400));
+                    }
+                    if (item.powerKeeperPolicy.isEmpty()) row.addView(u.type("省电策略未能核验", 12, u.muted, 400));
+                }
                 if (!item.powerKeeperPolicy.isEmpty()) {
                     u.gap(row, DesignTokens.SPACE_1);
                     boolean noRestrict = KeepAliveEngine.POLICY_NO_RESTRICT.equals(item.powerKeeperPolicy);

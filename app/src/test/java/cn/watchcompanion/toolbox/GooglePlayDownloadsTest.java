@@ -1,6 +1,7 @@
 package cn.watchcompanion.toolbox;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.PackageInstaller;
@@ -120,6 +121,31 @@ public class GooglePlayDownloadsTest {
         delivery(20,base,split.put("url","https://example.org/config.apk")); assertThrows(IOException.class,result::download);
         delivery(20,base,split.put("url",CDN+"config.en.apk").put("name","../escape.apk")); assertThrows(IOException.class,result::download);
         delivery(20,base); assertTrue(result.download().storeFileFor(ID));
+    }
+    @Test public void installCallbackOnlyClearsItsOwnStagedDownload() throws Exception {
+        delivery(20, part("config.en.apk", "SPLIT"), part("base.apk", "BASE"));
+        Transfers transfers = new Transfers(apps);
+        InstallResultReceiver receiver = new InstallResultReceiver();
+        transfers.download(ID, check(), "Google Play", (done, total) -> {});
+        Intent old = InstallResultReceiver.resultIntent(apps.context, transfers.pending(), ID, false)
+                .putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_SUCCESS);
+        transfers.download(ID, check(), "Google Play", (done, total) -> {});
+        File current = transfers.pending();
+        receiver.onReceive(apps.context, old);
+        receiver.onReceive(apps.context, new Intent().putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_SUCCESS));
+        receiver.onReceive(apps.context, InstallResultReceiver.resultIntent(apps.context, current, Catalog.OS, false)
+                .putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_SUCCESS));
+        Intent result = InstallResultReceiver.resultIntent(apps.context, current, ID, true);
+        receiver.onReceive(apps.context, result.putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE));
+        assertEquals(current, transfers.pending());
+        assertEquals(ID, apps.prefs.getString("ready.id", ""));
+        receiver.onReceive(apps.context, result.putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_SUCCESS));
+        assertFalse(current.exists());
+        assertNull(transfers.pending());
+        transfers.download(ID, check(), "Google Play", (done, total) -> {});
+        File next = transfers.pending();
+        receiver.onReceive(apps.context, result);
+        assertEquals(next, transfers.pending());
     }
     @Test public void completeSetSurvivesRestartAndPartialOrBadFilesLeaveItIntact() throws Exception {
         JSONObject base=part("base.apk","BASE"), split=part("config.en.apk","SPLIT"); delivery(20,split,base);

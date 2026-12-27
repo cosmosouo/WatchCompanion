@@ -4,7 +4,6 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
-import android.text.Layout;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
@@ -65,28 +64,25 @@ public final class UiControls {
     }
 
     public TextView text(String value, int spSize, int color, int weight) {
-        TextView view = new TextView(t.context);
+        TextView view = new TextView(t.context, null, 0, R.style.CompanionText);
         view.setText(value);
         view.setTextSize(spSize);
         view.setTextColor(color);
-        view.setIncludeFontPadding(false);
         view.setTypeface(Typeface.create(Typeface.create("sans-serif", Typeface.NORMAL), weight, false));
-        view.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
-        view.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
         view.setLineSpacing(0f, spSize >= 24 ? 1.12f : (spSize <= 14 ? 1.38f : 1.24f));
         return view;
     }
 
     public TextView pageTitle(String value) {
         TextView view = text(value, 30, t.textPrimary, 700);
-        view.setLetterSpacing(-0.02f);
+        view.setLetterSpacing(0f);
         view.setAccessibilityHeading(true);
         return view;
     }
 
     public TextView sheetTitle(String value) {
         TextView view = text(value, 20, t.textPrimary, 650);
-        view.setLetterSpacing(-0.01f);
+        view.setLetterSpacing(0f);
         view.setAccessibilityHeading(true);
         return view;
     }
@@ -101,7 +97,7 @@ public final class UiControls {
     public TextView displayNumber(String value) {
         TextView view = mono(value, 40, t.textPrimary);
         view.setTypeface(Typeface.create(Typeface.MONOSPACE, 600, false));
-        view.setLetterSpacing(-0.03f);
+        view.setLetterSpacing(0f);
         view.setLineSpacing(0f, 1.0f);
         return view;
     }

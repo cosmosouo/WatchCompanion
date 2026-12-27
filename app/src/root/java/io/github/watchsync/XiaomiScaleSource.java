@@ -8,8 +8,8 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class XiaomiScaleSource {
     private static final String FITNESS = "com.xiaomi.fit.fitness.";
     private static final String ECO = "com.xiaomi.fitness.eco.device.manager.";
+    private static final String RN = "com.xiaomi.fitness.rn.";
     private static final Class<?>[] NONE = {};
     private final Context app;
     private final boolean main;
@@ -28,12 +29,31 @@ final class XiaomiScaleSource {
     private final AtomicBoolean queued = new AtomicBoolean();
     private final AtomicBoolean signalMain = new AtomicBoolean();
     private final HealthSession.Xiaomi account;
-    private final Class<?> ecoManager, fitnessDatabase;
-    private final Method ecoInstance, dbInstance, isScale, query, convertItem;
+    private final Class<?> fitnessDatabase;
+    private final DeviceManager ecoManager, rnManager;
+    private final Method dbInstance, isScale, query, convertItem;
     private final Constructor<?> sqlQuery;
     private final Class<?> itemEntityUtil;
     private boolean observing;
-    private String lastOwner, lastRegistry;
+    private String lastOwner, lastRegistry, lastReport;
+    private Map<String, String> visible = Map.of();
+    private String visibleOwner;
+    private long visibleUntil;
+
+    private record DeviceManager(Class<?> type, Method factory) {
+        static DeviceManager resolve(ClassLoader loader, String name, String extension) {
+            try {
+                return new DeviceManager(Reflect.type(loader, name), Reflect.method(Reflect.type(loader, extension),
+                        "getInstance", Reflect.type(loader, name + "$Companion")));
+            } catch (ReflectiveOperationException | LinkageError unsupported) {
+                return null;
+            }
+        }
+
+        Object instance() throws ReflectiveOperationException {
+            return factory.invoke(null, Reflect.field(type, "Companion").get(null));
+        }
+    }
 
     private XiaomiScaleSource(Context app, ClassLoader loader, SharedPreferences options, boolean main) throws Exception {
         this.app = app;
@@ -42,10 +62,16 @@ final class XiaomiScaleSource {
         account = new HealthSession.Xiaomi(loader);
         String managerClass = ECO + (main ? "export.EcoDeviceManager" : "remote.EcoDeviceManagerRemoteImpl");
         String factoryClass = ECO + (main ? "export.EcoDeviceManagerExtKt" : "extensions.EcoInstanceExtKt");
-        ecoManager = Reflect.type(loader, managerClass);
-        ecoInstance = Reflect.method(Reflect.type(loader, factoryClass),
-            "getInstance", Reflect.type(loader, managerClass + "$Companion"));
-        isScale = Reflect.method(Reflect.type(loader, ECO + "export.bean.EcoProductModelExtKt"), "isScale", String.class);
+        ecoManager = DeviceManager.resolve(loader, managerClass, factoryClass);
+        rnManager = main ? DeviceManager.resolve(loader, RN + "export.RNDeviceManager",
+                RN + "export.extensions.RNDeviceManagerExtKt") : null;
+        Method classifier;
+        try {
+            classifier = Reflect.method(Reflect.type(loader, ECO + "export.bean.EcoProductModelExtKt"), "isScale", String.class);
+        } catch (ClassNotFoundException | NoSuchMethodException unsupported) {
+            classifier = null;
+        }
+        isScale = classifier;
         fitnessDatabase = Reflect.type(loader, FITNESS + "persist.db.FitnessDatabase");
         dbInstance = Reflect.method(Reflect.type(loader, FITNESS + "persist.db.FitnessDatabase$Companion"), "getInstance");
         Class<?> dao = Reflect.type(loader, FITNESS + "persist.db.internal.DailyRecordBaseDao");
@@ -58,7 +84,7 @@ final class XiaomiScaleSource {
             .getConstructor(String.class, Object[].class);
     }
 
-    static void install(WatchModule module, Context app, ClassLoader loader, SharedPreferences options, boolean main)
+    static XiaomiScaleSource install(WatchModule module, Context app, ClassLoader loader, SharedPreferences options, boolean main)
             throws Exception {
         var source = new XiaomiScaleSource(app, loader, options, main);
         Class<?> writes = Reflect.type(loader, FITNESS + "persist.db.utils.DailyRecordDaoUtils");
@@ -75,17 +101,39 @@ final class XiaomiScaleSource {
             source.schedule(2, !main);
             return result;
         });
-        if (main) source.worker.scheduleWithFixedDelay(() -> source.refresh(false, false), 3, 20, TimeUnit.SECONDS);
-        else WatchModule.safely("Xiaomi scale registry lifecycle", () -> {
-            for (Method method : new Method[]{Reflect.method(source.ecoManager, "clear"),
-                    Reflect.method(source.ecoManager, "removeDevice", String.class)}) {
-                module.hook(method).intercept(chain -> {
-                    Object result = chain.proceed();
-                    HealthSession.invalidate(app, "scale_source_session");
-                    source.schedule(2, true);
-                    return result;
-                });
-            }
+        if (main) {
+            HealthSession.watchXiaomiAccount(module, app, loader);
+            if (source.rnManager != null) WatchModule.safely("Xiaomi RN scale removal", () ->
+                source.watchRemoval(module, Reflect.method(Reflect.type(loader, RN + "RNDeviceContainer"), "removeDevice", String.class)));
+            source.worker.scheduleWithFixedDelay(() -> source.refresh(false, false), 3, 20, TimeUnit.SECONDS);
+        } else if (source.ecoManager != null) WatchModule.safely("Xiaomi scale registry lifecycle", () -> {
+            source.watchRemoval(module, Reflect.method(source.ecoManager.type(), "clear"));
+            source.watchRemoval(module, Reflect.method(source.ecoManager.type(), "removeDevice", String.class));
+        });
+        return source;
+    }
+
+    void devicePage(List<?> items) {
+        if (!options.getBoolean(Config.SCALE_EXPORT, false)) return;
+        Map<String, String> hints = ScaleRegistry.visibleS200(items);
+        worker.execute(() -> {
+            String owner = account.current();
+            if (owner == null || !options.getBoolean(Config.SCALE_EXPORT, false)) return;
+            boolean changed = !owner.equals(visibleOwner) || !visible.equals(hints)
+                    || android.os.SystemClock.elapsedRealtime() >= visibleUntil;
+            visibleOwner = owner;
+            visible = hints;
+            visibleUntil = android.os.SystemClock.elapsedRealtime() + HealthSession.LEASE;
+            if (changed) schedule(1, false);
+        });
+    }
+
+    private void watchRemoval(WatchModule module, Method method) {
+        module.hook(method).intercept(chain -> {
+            Object result = chain.proceed();
+            HealthSession.invalidate(app, "scale_source_session");
+            schedule(2, !main);
+            return result;
         });
     }
 
@@ -106,26 +154,47 @@ final class XiaomiScaleSource {
                 return;
             }
             if (!observing) {
-                app.getContentResolver().registerContentObserver(SyncProvider.SCALE_SOURCE_EVENT, false,
-                    ClockBridge.observe(() -> schedule(0, false)));
-                observing = true;
+                try {
+                    app.getContentResolver().registerContentObserver(SyncProvider.SCALE_SOURCE_EVENT, false,
+                        ClockBridge.observe(() -> schedule(0, false)));
+                    observing = true;
+                } catch (RuntimeException ignored) { }
             }
             String owner = account.current();
-            Set<String> devices = owner == null ? Set.of() : scaleIds();
-            String registry = registry(devices);
+            ScaleRegistry scales = owner == null ? null : availableScales(owner);
+            if (owner != null && !owner.equals(account.current())) {
+                HealthSession.invalidate(app, "scale_source_session");
+                lastRegistry = null;
+                return;
+            }
+            String registry = scales == null ? null : scales.fingerprint();
             Bundle identity = identity(owner, registry);
+            if (scales != null) {
+                identity.putString("scaleIssue", scales.issue());
+                identity.putBoolean("serviceUnavailable", scales == ScaleRegistry.UNAVAILABLE);
+                identity.putBoolean("s200", !scales.weightOnly().isEmpty());
+            }
             SyncProvider.call(app, "scale_source_session", null, identity);
             boolean changed = !java.util.Objects.equals(lastOwner, owner) || !java.util.Objects.equals(lastRegistry, registry);
+            if (owner != null && registry != null && (scan || changed)) {
+                lastRegistry = null;
+                try {
+                    if (!offerMeasurements(identity, owner, scales)) return;
+                } catch (Exception | LinkageError failure) {
+                    if (owner.equals(account.current()) && scales.equals(availableScales(owner))) {
+                        identity.putString("scaleIssue", "scale_read_error");
+                        SyncProvider.call(app, "scale_source_session", null, identity);
+                    } else {
+                        HealthSession.invalidate(app, "scale_source_session");
+                    }
+                    throw failure;
+                }
+            }
             lastOwner = owner;
             lastRegistry = registry;
-            if (owner != null && registry != null && (scan || changed)) offerMeasurements(identity, owner, devices);
         } catch (Exception | LinkageError unavailable) {
             Log.w("WatchSync", "Xiaomi scale history unavailable (" + unavailable.getClass().getSimpleName() + ")");
         }
-    }
-
-    private static String registry(Set<String> devices) {
-        return devices.isEmpty() ? null : HealthSession.fingerprint("xiaomi-eco-scales", devices.stream().sorted().toArray(String[]::new));
     }
 
     private static Bundle identity(String owner, String registry) {
@@ -134,40 +203,43 @@ final class XiaomiScaleSource {
         return identity;
     }
 
-    private void offerMeasurements(Bundle identity, String owner, Set<String> devices) throws Exception {
+    private boolean offerMeasurements(Bundle identity, String owner, ScaleRegistry scales) throws Exception {
         Bundle choice = SyncProvider.call(app, "scale_source_options", null, identity);
-        if (choice == null || (choice.getInt("mask") & ScaleExchange.WEIGHT) == 0) return;
+        if (choice == null || (choice.getInt("mask") & ScaleExchange.WEIGHT) == 0) return false;
         Object companion = Reflect.field(fitnessDatabase, "Companion").get(null);
         Object database = dbInstance.invoke(companion);
-        if (database == null) return;
-        List<?> records = measurements(database, devices);
+        if (database == null) throw new IllegalStateException("Weight data unavailable");
+        List<?> records = measurements(database, scales.devices());
         boolean includeComposition = (choice.getInt("mask") & ScaleExchange.COMPOSITION) != 0
             && options.getBoolean(Config.SCALE_COMPOSITION, true);
         var page = new ArrayList<Bundle>();
+        boolean readable = false;
         for (int index = records.size() - 1; index >= 0; index--) {
             Object entity = records.get(index);
             ScaleSample row;
             try {
                 if (entity == null) continue;
                 String sid = (String) Reflect.invoke(entity, "getSid", NONE);
-                if (sid == null || !devices.contains(sid)) continue;
-                row = sample(entity, owner, sid, includeComposition);
+                if (sid == null || !scales.devices().contains(sid)) continue;
+                row = sample(entity, owner, sid, includeComposition && !scales.weightOnly().contains(sid));
             }
             catch (ReflectiveOperationException | RuntimeException invalid) { continue; }
             if (row == null) continue;
+            readable = true;
             page.add(ScaleExchange.encode(row));
             if (page.size() == ScaleExchange.PAGE_SIZE) {
-                if (!offer(choice, identity, page, owner, devices, companion, database)) return;
+                if (!offer(choice, identity, page, owner, scales, companion, database)) return false;
                 page.clear();
             }
         }
-        if (!page.isEmpty()) offer(choice, identity, page, owner, devices, companion, database);
+        if (!records.isEmpty() && !readable) throw new IllegalStateException("Unreadable weight records");
+        return page.isEmpty() || offer(choice, identity, page, owner, scales, companion, database);
     }
 
-    private boolean offer(Bundle choice, Bundle identity, ArrayList<Bundle> page, String owner, Set<String> devices,
+    private boolean offer(Bundle choice, Bundle identity, ArrayList<Bundle> page, String owner, ScaleRegistry scales,
             Object companion, Object database) throws Exception {
         if (!options.getBoolean(Config.SCALE_EXPORT, false)) return false;
-        if (!owner.equals(account.current()) || database != dbInstance.invoke(companion) || !devices.equals(scaleIds())) {
+        if (!owner.equals(account.current()) || database != dbInstance.invoke(companion) || !scales.equals(availableScales(owner))) {
             SyncProvider.call(app, "scale_source_session", null, identity(null, null));
             return false;
         }
@@ -177,28 +249,31 @@ final class XiaomiScaleSource {
         return SyncProvider.call(app, "scale_offer", null, batch) != null;
     }
 
-    private Set<String> scaleIds() throws Exception {
-        var allowed = new LinkedHashSet<String>();
-        Object eco = ecoInstance.invoke(null, Reflect.field(ecoManager, "Companion").get(null));
-        String getter = main ? "getDeviceList" : "getDeviceInfoList";
-        if (eco != null && Reflect.invoke(eco, getter, NONE) instanceof List<?> devices) {
-            for (Object entry : devices) {
-                if (entry == null) continue;
-                Object device = main ? entry : Reflect.get(entry, "device");
-                if (device != null && Integer.valueOf(1).equals(Reflect.invoke(device, "getStatus", NONE))
-                        && Boolean.TRUE.equals(Reflect.invoke(device, "isOwner", NONE))) {
-                    addScale(allowed, (String) Reflect.invoke(device, "getModel", NONE),
-                        (String) Reflect.invoke(device, "getDid", NONE));
-                }
-            }
+    private ScaleRegistry availableScales(String owner) {
+        if (!owner.equals(visibleOwner) || android.os.SystemClock.elapsedRealtime() >= visibleUntil) {
+            visible = Map.of();
+            visibleOwner = null;
         }
-        return allowed;
+        var eco = scan(ecoManager, model -> {
+            if (isScale == null) throw new NoSuchMethodException("isScale");
+            return Boolean.TRUE.equals(isScale.invoke(null, model));
+        });
+        var rn = rnManager == null ? null : scan(rnManager, null);
+        String report = "eco=" + eco.summary() + ", rn=" + (rn == null ? "unsupported" : rn.summary())
+                + ", visibleS200=" + visible.size();
+        if (!report.equals(lastReport)) {
+            DiagnosticLog.health("scale_registry", report);
+            lastReport = report;
+        }
+        return rn == null ? eco.registry() : eco.registry().withS200(rn.registry());
     }
 
-    private void addScale(Set<String> allowed, String model, String sid) throws Exception {
-        if (allowed.size() < 32 && sid != null && !sid.isBlank() && sid.length() <= 128
-                && !sid.equals(HealthSamples.XIAOMI_SOURCE) && !sid.equals("xiaomiwear_app_manually")
-                && model != null && Boolean.TRUE.equals(isScale.invoke(null, model))) allowed.add(sid);
+    private ScaleRegistry.Scan scan(DeviceManager manager, ScaleRegistry.Classifier classifier) {
+        try {
+            return ScaleRegistry.scan(manager == null ? null : manager.instance(), classifier, visible);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            return new ScaleRegistry.Scan(ScaleRegistry.UNAVAILABLE, -1, -1);
+        }
     }
 
     private List<?> measurements(Object database, Set<String> devices) throws Exception {
@@ -211,7 +286,8 @@ final class XiaomiScaleSource {
         String sql = "SELECT * FROM weight_item_record WHERE key='weight' AND isDeleted=0 AND sid IN ("
             + placeholders + ") AND time BETWEEN ? AND ? ORDER BY time DESC,sid DESC LIMIT " + ScaleExchange.MAX_RECORDS;
         Object rows = query.invoke(dao, sqlQuery.newInstance(sql, arguments.toArray()));
-        return rows instanceof List<?> list ? list : List.of();
+        if (!(rows instanceof List<?> list)) throw new IllegalStateException("Weight query unavailable");
+        return list;
     }
 
     private ScaleSample sample(Object entity, String user, String sid, boolean includeComposition) throws Exception {

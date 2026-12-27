@@ -7,6 +7,7 @@ import android.util.Log;
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -26,9 +27,9 @@ final class SamsungScaleSink {
     private final AtomicBoolean requested = new AtomicBoolean();
     private final Constructor<?> weightData, readBuilder, insertBuilder;
     private final Class<?> filterType;
+    private final Method toHealthData;
     private final Method read, insert, status, count, storeReady, getNumber, getText;
     private final Method filterLower, filterUpper, filterAnd;
-    private final boolean readNeedsStatus;
     private boolean observing;
 
     private SamsungScaleSink(Context app, ClassLoader loader, SharedPreferences options) throws Exception {
@@ -41,13 +42,14 @@ final class SamsungScaleSink {
         readBuilder = Reflect.type(loader, RESOLVER + "ReadRequest$Builder").getConstructor();
         insertBuilder = Reflect.type(loader, RESOLVER + "InsertRequest$Builder").getConstructor();
         read = SamsungHealthClient.read(loader, readRequest);
-        readNeedsStatus = SamsungHealthClient.needsStatus(read);
         insert = SamsungHealthClient.insert(loader, insertRequest);
         status = Reflect.method(result, "getStatus");
         count = Reflect.method(result, "getCount");
         storeReady = Reflect.method(Reflect.type(loader, "com.samsung.android.app.shealth.data.f"), "e");
-        getNumber = Reflect.method(Reflect.type(loader, API + "HealthData"), "get", String.class);
-        getText = Reflect.method(Reflect.type(loader, API + "HealthData"), "getString", String.class);
+        Class<?> data = Reflect.type(loader, API + "HealthData");
+        toHealthData = weightConverter(weightData.getDeclaringClass(), data);
+        getNumber = Reflect.method(data, "get", String.class);
+        getText = Reflect.method(data, "getString", String.class);
         filterType = Reflect.type(loader, RESOLVER + "Filter");
         filterLower = Reflect.method(filterType, "greaterThanEquals", String.class, Comparable.class);
         filterUpper = Reflect.method(filterType, "lessThan", String.class, Comparable.class);
@@ -57,6 +59,19 @@ final class SamsungScaleSink {
     static void install(Context app, ClassLoader loader, SharedPreferences options) throws Exception {
         var sink = new SamsungScaleSink(app, loader, options);
         sink.worker.scheduleWithFixedDelay(sink::drain, 3, 30, TimeUnit.SECONDS);
+    }
+
+    static Method weightConverter(Class<?> tracker, Class<?> data) throws NoSuchMethodException {
+        Method converter = null;
+        for (Method candidate : tracker.getDeclaredMethods()) {
+            if (candidate.getParameterCount() != 0 || candidate.getReturnType() != data
+                    || Modifier.isStatic(candidate.getModifiers()) || candidate.isSynthetic()) continue;
+            if (converter != null) throw new NoSuchMethodException("Ambiguous weight conversion");
+            converter = candidate;
+        }
+        if (converter == null) throw new NoSuchMethodException("Weight conversion unavailable");
+        converter.setAccessible(true);
+        return converter;
     }
 
     private boolean enabled() {
@@ -74,16 +89,24 @@ final class SamsungScaleSink {
     private void drain() {
         try {
             if (!observing) {
-                app.getContentResolver().registerContentObserver(SyncProvider.SCALE_TARGET_EVENT, false,
-                    ClockBridge.observe(this::wake));
-                observing = true;
+                try {
+                    app.getContentResolver().registerContentObserver(SyncProvider.SCALE_TARGET_EVENT, false,
+                        ClockBridge.observe(this::wake));
+                    observing = true;
+                } catch (RuntimeException ignored) { }
             }
             if (!enabled()) return;
             String owner = HealthSession.samsung(app);
-            if (!Boolean.TRUE.equals(storeReady.invoke(null))) owner = null;
+            boolean ready = false;
+            if (owner != null) {
+                try {
+                    ready = Boolean.TRUE.equals(storeReady.invoke(null));
+                } catch (ReflectiveOperationException | RuntimeException ignored) { }
+            }
             Bundle identity = HealthSession.identify(owner);
+            identity.putBoolean("serviceUnavailable", owner != null && !ready);
             SyncProvider.call(app, "scale_target_session", null, identity);
-            if (owner == null) return;
+            if (!ready) return;
             SyncProvider.call(app, "scale_target_open", null, null);
             for (int iteration = 0; iteration < 16 && enabled(); iteration++) {
                 Bundle packet = SyncProvider.call(app, "scale_pending", null, identity);
@@ -142,10 +165,7 @@ final class SamsungScaleSink {
         Object result = read.invoke(null, Reflect.invoke(query, "build", NONE), "WatchSync");
         if (!(result instanceof AutoCloseable closeable)) throw new IllegalStateException("Weight history unavailable");
         try (closeable) {
-            if (readNeedsStatus && !Integer.valueOf(1).equals(status.invoke(result))
-                    || !(result instanceof Iterable<?> rows)) {
-                throw new IllegalStateException("Weight history cannot be verified");
-            }
+            Iterable<?> rows = SamsungHealthClient.checkedRows(result, status);
             boolean found = false;
             for (Object row : rows) {
                 Object value = getNumber.invoke(row, "start_time");
@@ -178,15 +198,20 @@ final class SamsungScaleSink {
         Reflect.field(type, "i").setLong(weight, row.time() * 1000L);
         Reflect.field(type, "j").setLong(weight, row.offset() * 1000L);
         Reflect.field(type, "k").set(weight, ORIGIN);
-        Object data = Reflect.invoke(weight, "l", NONE);
+        Object data = toHealthData.invoke(weight);
         if (data == null || !(Reflect.invoke(data, "getSourceDevice", NONE) instanceof String device) || device.isBlank()) {
             throw new IllegalStateException("Samsung Health device has not initialized");
+        }
+        if (!(getNumber.invoke(data, "start_time") instanceof Number time) || time.longValue() != row.time() * 1000L
+                || !matches(data, "weight", row.weight()) || !matches(data, "body_fat", row.bodyFat())
+                || !matches(data, "body_fat_mass", row.fatMass()) || !matches(data, "skeletal_muscle_mass", row.skeletalMuscle())) {
+            throw new IllegalStateException("Unexpected weight conversion");
         }
         Reflect.invoke(data, "putString", new Class<?>[]{String.class, String.class}, "client_data_id", row.id());
         Object builder = insertBuilder.newInstance();
         Reflect.invoke(builder, "setDataType", TEXT, WEIGHT);
         Object request = Reflect.invoke(builder, "build", NONE);
-        Reflect.invoke(request, "addHealthData", new Class<?>[]{data.getClass()}, data);
+        Reflect.invoke(request, "addHealthData", new Class<?>[]{toHealthData.getReturnType()}, data);
         return request;
     }
 

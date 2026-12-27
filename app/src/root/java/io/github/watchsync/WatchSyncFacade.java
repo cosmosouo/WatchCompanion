@@ -17,6 +17,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** Public bridge facade between cn.watchcompanion.toolbox UI and io.github.watchsync internals. */
@@ -295,48 +296,145 @@ public final class WatchSyncFacade {
         return false;
     }
 
+    public enum SyncTone { WAITING, ACTIVE, SUCCESS, WARNING, ERROR }
+    public record SyncStatus(String label, SyncTone tone) {}
+
+    static SyncStatus syncStatus(String code, String label, int conflicts) {
+        SyncTone tone = switch (code) {
+            case "requested", "reading", "pending", "retrying" -> SyncTone.ACTIVE;
+            case "written" -> conflicts > 0 ? SyncTone.WARNING : SyncTone.SUCCESS;
+            case "source_partial", "written_partial", "account_changed", "watch_missing", "scale_not_owner", "scale_inactive",
+                    "scale_invalid_id", "scale_model_unknown" -> SyncTone.WARNING;
+            case "source_error", "destination_error", "scale_read_error" -> SyncTone.ERROR;
+            default -> SyncTone.WAITING;
+        };
+        return new SyncStatus(label, tone);
+    }
+
     public static String healthSyncStatusLabel(Context context) {
+        return healthSyncStatus(context).label();
+    }
+
+    public static SyncStatus healthSyncStatus(Context context) {
         try {
             Bundle status = SyncProvider.call(context, "health_status", null, null);
-            if (status == null) return "等待同步状态";
+            if (status == null) return new SyncStatus("等待同步状态", SyncTone.WAITING);
             int written = status.getInt("written", 0);
             String code = status.getString("status", "");
-            return switch (code) {
+            String label = switch (code) {
                 case "requested" -> "已请求三星健康读取近 7 天数据";
                 case "reading" -> "正在从三星健康读取手表健康数据…";
                 case "pending" -> "已准备好写入数据，打开小米运动健康后将自动导入";
-                case "written" -> "已成功写入 " + written + " 条健康记录到小米运动健康";
-                case "written_partial" -> "已部分写入 " + written + " 条记录（其余待下次同步）";
+                case "retrying" -> "正在分批重试写入小米运动健康，已写入 " + written + " 条记录";
+                case "written", "written_partial", "source_partial" -> healthResult(written, status.getInt("failed"),
+                        status.getBoolean("sourcePartial"), status.getInt("incompleteMask"));
                 case "no_records" -> "近 7 天暂无可同步的新增手表健康记录";
-                case "source_error" -> "读取三星健康数据失败，请打开三星健康后重试";
+                case "watch_missing" -> "三星健康暂未识别到手表数据源，请打开三星健康首页并下拉同步";
+                case "source_error" -> "读取三星健康数据失败" + missingMetrics(status.getInt("incompleteMask"))
+                        + "，请打开三星健康后重试";
                 case "destination_error" -> "写入小米运动健康失败，请重新打开小米运动健康";
                 case "account_changed" -> "检测到账号切换，请重新授权数据桥接";
+                case "account_unavailable" -> "等待账号就绪，请打开三星健康和小米运动健康并确认已登录";
                 default -> "等待三星健康与小米运动健康建立数据同步";
             };
+            if (code.equals("written") || code.equals("no_records") || code.equals("written_partial")) {
+                int selected = healthMetricMask(context);
+                boolean unsupported = status.getBoolean("unsupportedExercise") && (selected & METRIC_EXERCISE) != 0;
+                if (unsupported) {
+                    return new SyncStatus(label + unsupportedWorkoutHint(selected, status.getIntArray("metricReads")), SyncTone.WARNING);
+                }
+                if (!code.equals("written_partial")) label += workoutHint(selected, status.getIntArray("metricReads"));
+            }
+            return syncStatus(code, label, 0);
         } catch (Throwable ignored) {
-            return "等待数据桥接就绪";
+            return new SyncStatus("等待数据桥接就绪", SyncTone.WAITING);
         }
     }
 
+    static String unsupportedWorkoutHint(int selected, int[] reads) {
+        String hint = "。已读到手表锻炼，暂不支持的运动类型已跳过";
+        if ((selected & METRIC_CALORIES) != 0 && reads != null && reads.length == HealthSamples.Metric.values().length
+                && reads[HealthSamples.Metric.CALORIES.ordinal()] == 0) hint += "。未读到可同步的运动消耗";
+        return hint;
+    }
+
+    static String workoutHint(int selected, int[] reads) {
+        if (reads == null || reads.length != HealthSamples.Metric.values().length) return "";
+        boolean exercise = (selected & METRIC_EXERCISE) != 0 && reads[HealthSamples.Metric.EXERCISE.ordinal()] == 0;
+        boolean calories = (selected & METRIC_CALORIES) != 0 && reads[HealthSamples.Metric.CALORIES.ordinal()] == 0;
+        if (!exercise && !calories) return "";
+        String missing = exercise && calories ? "运动记录和运动消耗" : exercise ? "运动记录" : "运动消耗";
+        return "。近 7 天未读到可同步的" + missing + "，请确认三星健康中有手表锻炼记录";
+    }
+
+    static String healthResult(int written, int failed, boolean sourcePartial, int incompleteMask) {
+        String text = written == 0 ? "本次没有新增写入" : "已写入小米运动健康 " + written + " 条记录";
+        if (failed > 0) text += "，" + failed + " 条写入失败";
+        if (sourcePartial) {
+            text += incompleteMask == 0 ? "。未能确认三星健康数据是否完整"
+                    : "。三星健康读取不完整" + missingMetrics(incompleteMask);
+            if (incompleteMask != 0 && (incompleteMask & ~HealthSamples.WORKOUTS) == 0) {
+                text += "，请在三星健康首页停留片刻以补读";
+            }
+        }
+        return text;
+    }
+
+    private static String missingMetrics(int mask) {
+        List<String> missing = new ArrayList<>();
+        if ((mask & METRIC_STEPS) != 0) missing.add("步数");
+        if ((mask & METRIC_HEART_RATE) != 0) missing.add("心率");
+        if ((mask & METRIC_SLEEP) != 0) missing.add("睡眠");
+        if ((mask & METRIC_OXYGEN) != 0) missing.add("血氧");
+        if ((mask & METRIC_CALORIES) != 0) missing.add("卡路里");
+        if ((mask & METRIC_EXERCISE) != 0) missing.add("运动");
+        return missing.isEmpty() ? "" : "（" + String.join("、", missing) + "）";
+    }
+
     public static String scaleExportStatusLabel(Context context) {
+        return scaleExportStatus(context).label();
+    }
+
+    public static SyncStatus scaleExportStatus(Context context) {
         try {
             Bundle state = SyncProvider.call(context, "scale_status", null, null);
-            if (state == null) return "等待体脂秤数据";
+            if (state == null) return new SyncStatus("等待体脂秤数据", SyncTone.WAITING);
             int added = state.getInt("added", 0);
             int conflicts = state.getInt("conflicts", 0);
             String code = state.getString("status", "");
-            return switch (code) {
+            String label = switch (code) {
                 case "pending" -> "已获取体脂秤记录，打开三星健康后将自动写入";
                 case "destination_error" -> "写入三星健康失败，请确认三星健康已登录";
                 case "account_changed" -> "检测到账号切换，请重新开启体脂秤导出";
-                case "written" -> conflicts > 0
-                        ? "部分记录存在时间戳冲突，已保留三星健康原有记录"
-                        : (added > 0 ? ("已向三星健康导入 " + added + " 条称重记录") : "三星健康体重记录已是最新");
+                case "scale_missing" -> "未检测到绑定的体重秤或体脂秤，请在小米运动健康的设备页确认";
+                case "scale_model_unknown" -> "发现称重设备，但型号暂不支持，未导出记录";
+                case "scale_not_owner" -> "已发现秤，但未确认当前账号是设备所有者，已暂停导出";
+                case "scale_inactive" -> "已发现本人的秤，但绑定状态未确认，请在小米运动健康中刷新设备";
+                case "scale_invalid_id" -> "称重设备标识不可用，请在小米运动健康中刷新设备";
+                case "scale_read_error" -> "已识别称重设备，但读取记录失败，请打开小米运动健康后重试";
+                case "registry_unavailable" -> "小米设备列表暂不可用，请打开小米运动健康的设备页刷新";
+                case "samsung_not_ready" -> "三星健康账号已识别，等待健康数据服务就绪";
+                case "xiaomi_unavailable" -> "等待小米账号确认，请打开小米运动健康并确认已登录";
+                case "samsung_unavailable" -> "等待三星账号确认，请打开三星健康并确认已登录";
+                case "account_unavailable" -> "等待账号就绪，请打开三星健康和小米运动健康并确认已登录";
+                case "waiting" -> state.getBoolean("s200") ? "已识别米家 S200，等待近 30 天的称重记录（仅体重）"
+                        : "两端账号和本人绑定的秤已确认，等待称重记录";
+                case "written", "previously_imported" -> scaleResult(added, conflicts, state.getBoolean("s200"),
+                        code.equals("previously_imported"));
                 default -> "等待小米运动健康读取小米体脂秤记录";
             };
+            return syncStatus(code, label, conflicts);
         } catch (Throwable ignored) {
-            return "等待体脂秤导出桥接就绪";
+            return new SyncStatus("等待体脂秤导出桥接就绪", SyncTone.WAITING);
         }
+    }
+
+    static String scaleResult(int added, int conflicts, boolean s200, boolean previous) {
+        if (conflicts > 0) return "部分记录存在时间戳冲突，已保留三星健康原有记录";
+        String result = previous ? "已有导入回执，本次未重复写入"
+                : added > 0 ? "已向三星健康导入 " + added + " 条称重记录" : "三星健康体重记录已是最新";
+        if (!s200) return result;
+        return "已识别米家 S200。" + result + "。三星健康可能将导入的体重标为「手动输入」";
     }
 
     public static boolean isXiaomiHealthReady(Context context) {
@@ -373,11 +471,49 @@ public final class WatchSyncFacade {
         return info == null || info.versionName == null ? "" : info.versionName;
     }
 
+    private static final String WAITING_FOR_WATCH = "等待手表连接状态回报";
+
     public static String watchConnectionLabel(Context context) {
-        String raw = runtimeStatus(context, "status_connection");
+        SharedPreferences state = localBridgeState(context);
+        return connectionLabel(state, state.getLong("status_time_connection", 0L), System.currentTimeMillis());
+    }
+
+    private static String connectionLabel(SharedPreferences state, long stamp, long now) {
+        String raw = WatchLink.freshState(state.getString("status_connection", ""), stamp, now);
         if ("connected".equals(raw)) return "手表已通过 Galaxy Wearable 连接";
         if ("disconnected".equals(raw)) return "Galaxy Wearable 当前未连接手表";
-        return "等待手表连接状态回报";
+        return WAITING_FOR_WATCH;
+    }
+
+    public static Runnable observeWatchConnection(Context context, Consumer<String> display) {
+        SharedPreferences state = localBridgeState(context);
+        Handler handler = new Handler(Looper.getMainLooper());
+        class Observer implements SharedPreferences.OnSharedPreferenceChangeListener {
+            private boolean stopped;
+            private final Runnable expire = () -> display.accept(WAITING_FOR_WATCH);
+            @Override public void onSharedPreferenceChanged(SharedPreferences prefs, String key) {
+                if (key == null || "status_connection".equals(key) || "status_time_connection".equals(key)) update();
+            }
+            void update() {
+                if (stopped) return;
+                handler.removeCallbacks(expire);
+                long stamp = state.getLong("status_time_connection", 0L);
+                long now = System.currentTimeMillis();
+                display.accept(connectionLabel(state, stamp, now));
+                if (stamp > 0 && stamp <= now && now - stamp <= WatchLink.MAX_AGE_MS) {
+                    handler.postDelayed(expire, WatchLink.MAX_AGE_MS - (now - stamp) + 1);
+                }
+            }
+            void stop() {
+                stopped = true;
+                handler.removeCallbacks(expire);
+                state.unregisterOnSharedPreferenceChangeListener(this);
+            }
+        }
+        Observer observer = new Observer();
+        state.registerOnSharedPreferenceChangeListener(observer);
+        observer.update();
+        return observer::stop;
     }
 
     public static List<String> shealthCountryCodes() {
@@ -568,6 +704,12 @@ public final class WatchSyncFacade {
         return Config.powerKeeperSupported(Config.info(context, PairingPolicy.POWERKEEPER));
     }
 
+    public static boolean isPowerKeeperTrusted(Context context) {
+        return Config.signed(Config.info(context, PairingPolicy.POWERKEEPER), Config.CLOCK_SIGNER);
+    }
+
+    public static final String WATCH7_PLUGIN = WatchPlugins.WATCH7;
+
     public static boolean isPackageScoped(String pkg) {
         return scope().contains(pkg);
     }
@@ -656,8 +798,14 @@ public final class WatchSyncFacade {
         return Config.sleepSyncEnabled(remotePreferences());
     }
 
+    public static final String CAMERA_PACKAGE = Config.CAMERA;
+
     public static boolean isCameraSupported(Context context) {
-        return Config.trustedForSync(Config.info(context, Config.CAMERA), Config.CAMERA);
+        return isTrustedCamera(Config.info(context, Config.CAMERA));
+    }
+
+    public static boolean isTrustedCamera(PackageInfo info) {
+        return Config.trustedForSync(info, Config.CAMERA);
     }
 
     public static boolean isCameraScoped() {
@@ -790,7 +938,7 @@ public final class WatchSyncFacade {
         return attempt == null ? "" : formatPairingSummary(attempt);
     }
 
-    private static String formatPairingSummary(JSONObject json) {
+    static String formatPairingSummary(JSONObject json) {
         if (json == null) return "尚未执行配对准备";
         String problem = json.optString("problem");
         if (!problem.isEmpty()) {
@@ -804,26 +952,97 @@ public final class WatchSyncFacade {
         List<JSONObject> rows = PairingSetup.rows(json);
         if (rows.isEmpty()) return "未检测到已安装的三星配套组件，请先在应用更新页安装。";
         StringBuilder sb = new StringBuilder();
+        boolean miui = json.optBoolean("miui");
+        boolean verifiedOps = miui && json.optBoolean("verifiedOps");
+        long checkedAt = json.optLong("checkedAt");
+        if (checkedAt > 0) {
+            sb.append("配置时记录 · ").append(new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+                    .format(new java.util.Date(checkedAt))).append("（非实时状态）\n");
+        }
+        boolean prepared = false;
         for (JSONObject row : rows) {
             String pkg = row.optString("package");
             String state = row.optString("state");
             sb.append(pkg).append('\n');
             if ("prepared".equals(state)) {
-                sb.append("  状态：已就绪");
-                if (row.optBoolean("battery")) sb.append(" · 电池白名单");
-                if (row.optBoolean("nativeBattery")) sb.append(" · 无限制");
-                if (row.optBoolean("autostart")) sb.append(" · 自启动");
-                if (row.optBoolean("locked")) sb.append(" · 内存锁定");
-                sb.append('\n');
+                prepared = true;
+                appendPairingResult(sb, row, miui, verifiedOps);
             } else if ("inactive_manager".equals(state)) {
-                sb.append("  状态：非当前活跃表款插件（已跳过）\n");
+                sb.append(json.optString("manager").isEmpty()
+                        ? "  状态：无法确定当前插件（已跳过），请打开三星智能穿戴并连接手表后重试\n"
+                        : "  状态：非当前活跃表款插件（已跳过）\n");
             } else if ("untrusted".equals(state)) {
                 sb.append("  状态：签名非官方版本（已跳过）\n");
+            } else if ("failed".equals(state)) {
+                sb.append("  状态：配置失败");
+                if (row.has("failure")) sb.append("（").append(row.optString("failure")).append("）");
+                sb.append("，请重试\n");
             } else {
                 sb.append("  状态：").append(state).append('\n');
             }
         }
+        if (prepared && miui && (!verifiedOps || !Boolean.TRUE.equals(json.opt("selfAutostart")))) {
+            boolean disabled = verifiedOps && Boolean.FALSE.equals(json.opt("selfAutostart"));
+            sb.append(disabled ? "星表互联：自启动未开启" : "星表互联：自启动未确认").append("，请在系统设置中检查。\n");
+        }
         return sb.toString().trim();
+    }
+
+    private static String permissionLabel(String name) {
+        return name.endsWith(".BIND_NOTIFICATION_LISTENER_SERVICE") ? "通知使用权"
+                : name.substring(name.lastIndexOf('.') + 1);
+    }
+
+    private static void appendPairingResult(StringBuilder summary, JSONObject row, boolean miui, boolean verifiedOps) {
+        List<String> pending = new ArrayList<>();
+        List<String> unknown = new ArrayList<>();
+        JSONArray unchecked = row.optJSONArray("unchecked");
+        if (unchecked != null) {
+            for (int index = 0; index < unchecked.length(); index++) {
+                String label = permissionLabel(unchecked.optString(index));
+                if (!unknown.contains(label)) unknown.add(label);
+            }
+        }
+        JSONArray denied = row.optJSONArray("denied");
+        if (denied != null && denied.length() > 0) {
+            List<String> names = new ArrayList<>();
+            for (int index = 0; index < denied.length(); index++) {
+                names.add(permissionLabel(denied.optString(index)));
+            }
+            pending.add("权限未授予（" + String.join("、", names) + "）");
+        }
+        java.util.function.BiConsumer<String, String> check = (key, label) -> {
+            if (Boolean.FALSE.equals(row.opt(key))) pending.add(label);
+            else if (!(row.opt(key) instanceof Boolean) && !unknown.contains(label)) unknown.add(label);
+        };
+        check.accept("background", "后台运行");
+        if (PairingPolicy.needsBackgroundLaunchAccess(PairingPolicy.role(row.optString("package")))) {
+            check.accept("backgroundLaunch", "后台启动");
+        }
+        check.accept("battery", "电池白名单");
+        if (verifiedOps) {
+            check.accept("overlay", "悬浮窗");
+            check.accept("lockScreen", "锁屏显示");
+        }
+        if (miui) {
+            check.accept("nativeBattery", "省电策略无限制");
+            check.accept("autostart", "自启动");
+            check.accept("locked", "内存锁定");
+            if (!verifiedOps && row.optBoolean("autostart")) unknown.add("自启动");
+        }
+        summary.append("  状态：");
+        if (!pending.isEmpty()) summary.append("部分完成");
+        else if (denied == null || !unknown.isEmpty()) summary.append("已执行，核验信息不完整");
+        else summary.append("已就绪");
+        if (row.optBoolean("notificationAccess")) summary.append(" · 通知使用权已开启");
+        if (row.optBoolean("battery")) summary.append(" · 电池白名单");
+        if (row.optBoolean("nativeBattery")) summary.append(" · 无限制");
+        if (row.optBoolean("autostart")) summary.append(verifiedOps ? " · 自启动已开启" : " · 已请求自启动");
+        if (row.optBoolean("locked")) summary.append(" · 内存锁定");
+        summary.append('\n');
+        if (!pending.isEmpty()) summary.append("  待检查：").append(String.join("、", pending)).append('\n');
+        if (!unknown.isEmpty()) summary.append("  未能核验：").append(String.join("、", unknown)).append('\n');
+        if (row.optBoolean("reverted")) summary.append("  复查时部分设置已回退。请点「复查后台权限」查看当前状态。\n");
     }
 
     public static String exportDiagnosticLog() {

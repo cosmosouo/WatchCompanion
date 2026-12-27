@@ -78,6 +78,77 @@ public class KeepAliveEngineTest {
     }
 
     @Test
+    public void policyLookupDistinguishesUnknownFromMissingAndVerifiesTheOwner() throws Exception {
+        String pkg = "com.samsung.wearable.watch7plugin";
+        String row = "Row: 0 pkgName=" + pkg + ", bgControl=miuiAuto, userId=10";
+        assertEquals("miuiAuto", KeepAliveEngine.checkedPolicy(row, pkg, 10));
+        assertEquals("", KeepAliveEngine.checkedPolicy("No result found.", pkg, 10));
+        assertThrows(IOException.class, () -> KeepAliveEngine.checkedPolicy(row, pkg, 0));
+        assertThrows(IOException.class, () -> KeepAliveEngine.checkedPolicy(row, Catalog.WEAR, 10));
+        assertThrows(IOException.class, () -> KeepAliveEngine.checkedPolicy(row + "\n" + row, pkg, 10));
+        assertThrows(IOException.class, () -> KeepAliveEngine.checkedPolicy("Permission denied", pkg, 10));
+        assertThrows(IOException.class, () -> KeepAliveEngine.checkedPolicy("", pkg, 10));
+    }
+
+    @Test public void unavailablePolicyNeverCreatesAnUnverifiedBackupOrChangesPermissions() throws Exception {
+        installDummyPackage(Catalog.WEAR, 10201);
+        var report = KeepAliveEngine.applyHyperOsRootNoRestrict(new Apps(context), command -> {
+            if (command.equals("id -u")) return new KeepAliveEngine.CommandResult(0, "0");
+            assertTrue(command.startsWith("content query"));
+            return new KeepAliveEngine.CommandResult(0, "Error while accessing provider");
+        }, prefs, 0);
+        assertTrue(report.contains("已跳过"));
+        assertFalse(report.contains("已设为无限制"));
+        assertFalse(KeepAliveEngine.hasBackups(context));
+    }
+
+    @Test public void parsesOnlyExplicitMatchingHyperOsModes() {
+        String modes = "MIUIOP(10020): ignore; time=1s\nMIUIOP(10008): allow; time=1s";
+        HyperOsAccess access = new HyperOsAccess(modes);
+        assertEquals(Boolean.TRUE, access.autostart);
+        assertEquals(Boolean.FALSE, access.lockScreen);
+        assertNull(access.backgroundLaunch);
+        assertNull(HyperOsAccess.mode("MIUIOP(10008): default", "10008"));
+        assertNull(HyperOsAccess.mode(modes + "\nMIUIOP(10008): ignore", "10008"));
+        assertEquals(Boolean.TRUE, HyperOsAccess.mode("Uid mode: MIUIOP(10008): allow", "10008"));
+        assertNull(HyperOsAccess.mode(modes + "\nUid mode: MIUIOP(10008): ignore", "10008"));
+        assertNull(HyperOsAccess.mode("MIUIOP(10008):\nallow", "10008"));
+    }
+
+    @Test public void watch7ReadbackKeepsConfirmedOpsWhenOtherChecksFail() throws Exception {
+        String watch = "com.samsung.wearable.watch7plugin";
+        installDummyPackage(watch, 10302);
+        var results = KeepAliveEngine.inspectStatus(context, new Apps(context), true, command -> {
+            if (command.equals("id -u")) return new KeepAliveEngine.CommandResult(0, "0");
+            if (command.startsWith("content query")) throw new IOException("PowerKeeper unavailable");
+            if (command.startsWith("cat ")) throw new SecurityException();
+            assertTrue(command.startsWith("/system/bin/cmd appops get --user 0 "));
+            return new KeepAliveEngine.CommandResult(0, "MIUIOP(10008): allow\nMIUIOP(10021): default");
+        }, 0, true);
+        var status = findStatus(results, watch);
+        assertEquals("自启动已开启 · 后台启动未确认 · 锁屏显示未确认", status.hyperOsAccess.summary());
+        assertEquals("", status.powerKeeperPolicy);
+        assertEquals(KeepAliveEngine.FreezeState.UNKNOWN, status.freezeState);
+        assertNull(KeepAliveEngine.batteryWhitelistStatus(null, watch));
+    }
+
+    @Test
+    public void backgroundReadbackDoesNotChangePermissionsOrExpandWriteTargets() throws Exception {
+        installDummyPackage(Catalog.MONITOR, 10301);
+        Apps apps = new Apps(context);
+        assertFalse(KeepAliveEngine.targetPackages(apps, true).contains(Catalog.MONITOR));
+        var results = KeepAliveEngine.inspectStatus(context, apps, true, command -> {
+            if (command.equals("id -u")) return new KeepAliveEngine.CommandResult(0, "0");
+            if (command.contains("appops get --user 0 " + Catalog.MONITOR)) {
+                return new KeepAliveEngine.CommandResult(0, "MIUIOP(10008): allow\nMIUIOP(10021): allow\nMIUIOP(10020): ignore");
+            }
+            assertTrue(command.startsWith("content query") || command.startsWith("cat "));
+            return new KeepAliveEngine.CommandResult(0, "");
+        }, 0, true);
+        assertEquals("自启动已开启 · 后台启动已开启 · 锁屏显示未开启", findStatus(results, Catalog.MONITOR).hyperOsAccess.summary());
+    }
+
+    @Test
     public void applyBackupVerifyAndRestoreHyperOsPolicies() throws Exception {
         installDummyPackage(Catalog.WEAR, 10201);
         installDummyPackage(Catalog.OS, 10202);
