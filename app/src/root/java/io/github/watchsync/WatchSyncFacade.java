@@ -1045,6 +1045,16 @@ public final class WatchSyncFacade {
         if (row.optBoolean("reverted")) summary.append("  复查时部分设置已回退。请点「复查后台权限」查看当前状态。\n");
     }
 
+    public static String diagnosticState(Context context) {
+        SharedPreferences state = localBridgeState(context);
+        String connection = WatchLink.freshState(state.getString("status_connection", ""),
+                state.getLong("status_time_connection", 0L), System.currentTimeMillis());
+        boolean active = isModuleActive();
+        String features = active ? " alarm_sync=" + isFeatureEnabled(KEY_ALARMS, false)
+                + " dnd_sync=" + isFeatureEnabled(KEY_DND, false) : "";
+        return "module_active=" + active + " connection=" + connection + features + "\n";
+    }
+
     public static String exportDiagnosticLog() {
         return DiagnosticLog.exportText(null);
     }

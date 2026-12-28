@@ -48,6 +48,7 @@ final class PhoneDnd {
         if (enabled && end > 0 && end <= now) return;
         if (enabled && !settings.getBoolean("allow_watch_dnd", false)) return;
         if (!notifications.isNotificationPolicyAccessGranted()) {
+            DiagnosticLog.dnd("watch_request", "policy_access_missing");
             if (!enabled) schedule(context, 0);
             return;
         }
@@ -68,6 +69,7 @@ final class PhoneDnd {
         if (id != null) {
             notifications.setAutomaticZenRuleState(id, new Condition(CONDITION,
                 context.getString(R.string.watch_dnd_rule), enabled ? Condition.STATE_TRUE : Condition.STATE_FALSE));
+            DiagnosticLog.dnd("watch_rule_updated", "enabled=" + enabled);
         }
         if (expiry == 0) {
             settings.edit().remove(END_KEY).remove(DURATION_KEY).apply();

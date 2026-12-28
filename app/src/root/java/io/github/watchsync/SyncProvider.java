@@ -174,7 +174,10 @@ public final class SyncProvider extends ContentProvider {
                             change.putString(key, bounded(extras, key)).putLong(key + "_time", now);
                         }
                     }
-                    if (extras.containsKey("a")) change.putBoolean("alarm_identity", extras.getBoolean("alarm_identity"));
+                    if (extras.containsKey("a")) {
+                        change.putBoolean("alarm_identity", extras.getBoolean("alarm_identity"));
+                        change.putInt("alarm_next", extras.getInt("alarm_next", -1));
+                    }
                     change.putLong("clock_time", now).apply();
                     notifyAt(CLOCK_EVENT);
                 }
@@ -211,6 +214,7 @@ public final class SyncProvider extends ContentProvider {
                         result.putLong(key + "_time", state.getLong(key + "_time", 0));
                     }
                     result.putBoolean("alarm_identity", state.getBoolean("alarm_identity", false));
+                    result.putInt("alarm_next", state.getInt("alarm_next", -1));
                     return result;
                 }
                 case "queue" -> {

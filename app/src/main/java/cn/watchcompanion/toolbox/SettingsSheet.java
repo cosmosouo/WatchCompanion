@@ -29,6 +29,7 @@ final class SettingsSheet {
         void openInstallerSheet();
         void openHistoryPicker();
         void openPermissionsTab();
+        void openDiagnosticLog();
         void openPairingGuide();
         void openBackgroundGuide();
         void openSyncGuide();
@@ -219,6 +220,14 @@ final class SettingsSheet {
                 "同步 健康 电量 sync health",
                 R.drawable.ic_heart,
                 () -> { sheet.dialog.dismiss(); host.openSyncGuide(); }
+        ));
+        items.add(SearchItem.searchOnlyLink(
+                gQuick,
+                u.tr("诊断日志"),
+                u.tr("导出日志") + " · TXT",
+                "诊断 日志 导出 复制 反馈 故障 排查 診斷 日誌 匯出 log export diagnostics txt",
+                R.drawable.ic_file,
+                () -> { sheet.dialog.dismiss(); host.openDiagnosticLog(); }
         ));
         items.add(SearchItem.searchOnlyLink(
                 gQuick,

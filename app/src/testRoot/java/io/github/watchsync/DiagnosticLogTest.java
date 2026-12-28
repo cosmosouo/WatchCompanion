@@ -42,6 +42,16 @@ public class DiagnosticLogTest {
         assertEquals("health", health.get(0).getString("category"));
     }
 
+    @Test public void acceptsSyncEventsAndRedactsSensitiveFields() throws Exception {
+        for (String category : List.of("alarm", "dnd")) {
+            DiagnosticLog.append(log, new JSONObject().put("category", category).put("event", "sent").toString());
+            assertEquals(1, DiagnosticLog.read(log, category, 0).size());
+        }
+        String report = DiagnosticLog.redact("token=secret\nhttps://test.test/secret authorization: Bearer secret");
+        assertFalse(report.contains("secret"));
+        assertFalse(report.contains("\n"));
+    }
+
     @Test public void acceptsBridgedEntriesAndRejectsUnknownCategories() throws Exception {
         JSONObject entry = new JSONObject()
             .put("category", DiagnosticLog.CAMERA)

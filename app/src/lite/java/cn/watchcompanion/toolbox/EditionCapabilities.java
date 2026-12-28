@@ -3,6 +3,7 @@ package cn.watchcompanion.toolbox;
 import android.content.ComponentName;
 import android.content.Context;
 import android.widget.LinearLayout;
+import cn.watchcompanion.toolbox.ui.DesignTokens;
 import cn.watchcompanion.toolbox.ui.UiChrome;
 import java.io.File;
 import java.io.IOException;
@@ -68,5 +69,13 @@ final class EditionCapabilities {
     }
 
     static void drawExtraTab(MainActivity activity, LinearLayout page, CompanionUi u, int tab) {}
-    static void drawRootAccessSection(MainActivity activity, LinearLayout page, CompanionUi u) {}
+    static void drawRootAccessSection(MainActivity activity, LinearLayout page, CompanionUi u) {
+        u.gap(page, DesignTokens.SPACE_4);
+        LinearLayout card = u.controls.surfaceCard(DesignTokens.SPACE_1, DesignTokens.SPACE_1);
+        page.addView(card);
+        DiagnosticReport.addEntry(activity, card, u, 0);
+    }
+
+    static String syncDiagnostics(Context context) { return ""; }
+    static void clearSyncDiagnostics() {}
 }

@@ -64,6 +64,17 @@ public final class I18n {
         put("Root 一键配对准备", "Root 一鍵配對準備", "Root 一鍵配對準備", "Root Pairing Setup");
         put("手表地区配对修复", "手錶地區配對修復", "手錶地區配對修復", "Watch Region Fix");
         put("诊断日志", "診斷日誌", "診斷日誌", "Diagnostic Log");
+        put("暂无诊断记录", "暫無診斷紀錄", "暫無診斷記錄", "No diagnostic events yet");
+        put("%d 条记录 · 支持导出 TXT", "%d 筆紀錄 · 可匯出 TXT", "%d 項記錄 · 可匯出 TXT", "Events: %d · Export as TXT");
+        put("导出日志", "匯出日誌", "匯出日誌", "Export log");
+        put("仅导出本应用的诊断记录，不会自动上传。分享前请检查内容。", "僅匯出本應用程式的診斷紀錄，不會自動上傳。分享前請檢查內容。", "僅匯出本應用程式的診斷記錄，不會自動上載。分享前請檢查內容。", "Only app diagnostics are exported. Nothing is uploaded automatically. Review the log before sharing.");
+        put("日志已导出", "已匯出日誌", "已匯出日誌", "Log exported");
+        put("导出失败，请重新选择保存位置", "匯出失敗，請重新選擇儲存位置", "匯出失敗，請重新選擇儲存位置", "Export failed. Choose another location.");
+        put("无法打开文件选择器，请尝试复制日志", "無法開啟檔案選擇器，請嘗試複製日誌", "無法開啟檔案選擇器，請嘗試複製日誌", "File picker unavailable. Try copying the log.");
+        put("复制诊断日志", "複製診斷日誌", "複製診斷日誌", "Copy log");
+        put("已复制诊断日志到剪贴板", "已複製診斷日誌到剪貼簿", "已複製診斷日誌到剪貼板", "Log copied to clipboard");
+        put("清空日志", "清除日誌", "清除日誌", "Clear log");
+        put("已清空诊断日志", "已清除診斷日誌", "已清除診斷日誌", "Diagnostic log cleared");
         put("设置", "設定", "設定", "Settings");
         put("外观", "外觀", "外觀", "Appearance");
         put("外观设置", "外觀設定", "外觀設定", "Theme Settings");

@@ -24,6 +24,7 @@ import cn.watchcompanion.toolbox.ui.ColorSchemeEngine;
 import cn.watchcompanion.toolbox.ui.DesignTokens;
 import cn.watchcompanion.toolbox.ui.ThemeConfig;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -34,6 +35,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import javax.net.ssl.HttpsURLConnection;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -368,6 +371,35 @@ public class TroveFeaturesTest {
         ColorSchemeEngine.Palette rainbow2025 = ColorSchemeEngine.generate(seed, false, false, ThemeConfig.PaletteStyle.RAINBOW, ThemeConfig.ColorSpec.SPEC_2025);
         assertEquals(rainbow2021.accent, rainbow2025.accent);
         assertEquals(9, ThemeConfig.PaletteStyle.values().length);
+    }
+
+    @Test
+    public void logsAreSearchableAndSaveThroughTheActivityResult() throws Exception {
+        launch();
+        DiagnosticReport.record(activity, "测试导出");
+        click(root(), "设置");
+        View settings = dialog();
+        assertNull(find(settings, "诊断日志"));
+        ((EditText) find(settings, "搜索设置")).setText("导出日志");
+        shadowOf(Looper.getMainLooper()).idle();
+        click(settings, "诊断日志");
+        assertNotNull(findContains(dialog(), "测试导出"));
+        click(dialog(), "导出日志");
+        var request = shadowOf(activity).getNextStartedActivityForResult();
+        assertEquals(Intent.ACTION_CREATE_DOCUMENT, request.intent.getAction());
+        Uri destination = Uri.parse("content://documents/diagnostics.txt");
+        CountDownLatch saved = new CountDownLatch(1);
+        ByteArrayOutputStream output = new ByteArrayOutputStream() {
+            @Override public void close() { saved.countDown(); }
+        };
+        shadowOf(activity.getContentResolver()).registerOutputStream(destination, output);
+        activity.onActivityResult(request.requestCode, MainActivity.RESULT_OK, new Intent().setData(destination));
+        assertTrue(saved.await(5, TimeUnit.SECONDS));
+        String text = output.toString("UTF-8");
+        assertTrue(text.contains("测试导出"));
+        assertEquals(BuildConfig.IS_ROOT_EDITION, text.contains("module_active="));
+        click(dialog(), "清空日志");
+        assertFalse(DiagnosticReport.text(activity).contains("测试导出"));
     }
 
     @Test

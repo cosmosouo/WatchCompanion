@@ -46,6 +46,7 @@ public final class InstallResultReceiver extends BroadcastReceiver {
     }
     @Override public void onReceive(Context context, Intent result) {
         int status = result.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+        DiagnosticReport.record(context, "install status=" + status);
         boolean silent = result.getBooleanExtra(EXTRA_SILENT, false);
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             Intent confirm = result.getParcelableExtra(Intent.EXTRA_INTENT);

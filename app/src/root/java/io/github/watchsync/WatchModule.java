@@ -258,8 +258,11 @@ public final class WatchModule extends XposedModule {
                 .intercept(chain -> {
                     synchronized (clock.alarmIdentity) {
                         Object result = chain.proceed();
-                        if (result instanceof android.net.Uri row) safely("renew alarm row identity", () ->
-                            clock.alarmIdentity.inserted(Integer.parseInt(row.getLastPathSegment())));
+                        if (result instanceof android.net.Uri row) {
+                            safely("renew alarm row identity", () ->
+                                clock.alarmIdentity.invalidate(Integer.parseInt(row.getLastPathSegment())));
+                            clock.refresh();
+                        }
                         return result;
                     }
                 });
@@ -272,7 +275,11 @@ public final class WatchModule extends XposedModule {
                     android.net.Uri row = (android.net.Uri) chain.getArg(0);
                     var parts = row.getPathSegments();
                     if (parts.isEmpty() || !"alarm".equals(parts.get(0))) return chain.proceed();
-                    synchronized (clock.alarmIdentity) { return chain.proceed(); }
+                    synchronized (clock.alarmIdentity) {
+                        Object result = chain.proceed();
+                        if (result instanceof Integer count && count > 0) clock.refresh();
+                        return result;
+                    }
                 });
             }
             clock.alarmInsertTracked();
@@ -588,6 +595,8 @@ public final class WatchModule extends XposedModule {
                 ? e.getCause() : e;
             if (name.contains("camera") || name.contains("Camera")) DiagnosticLog.cameraError(name, cause);
             else if (name.contains("Health") || name.contains("health")) DiagnosticLog.healthError(name, cause);
+            else if (name.contains("DND")) DiagnosticLog.syncError(DiagnosticLog.DND, name, cause);
+            else if (name.contains("alarm") || name.contains("Alarm")) DiagnosticLog.syncError(DiagnosticLog.ALARM, name, cause);
             Log.w(TAG, name, cause);
         }
     }

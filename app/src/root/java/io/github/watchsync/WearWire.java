@@ -236,6 +236,7 @@ final class WearWire {
     }
 
     Object delete(Uri uri) throws Exception {
+        if (deleteData == null && dataClient != null) resolveDataClient(dataClient);
         return deleteData == null || dataClient == null ? null
             : await(deleteData.invoke(dataClient, uri));
     }
@@ -345,10 +346,6 @@ final class WearWire {
             if (p.length == 1 && p[0] == Uri.class) uri.add(method);
         }
         if (uri.isEmpty()) return;
-        if (uri.size() == 1) {
-            getData = uri.get(0);
-            return;
-        }
         // getDataItem yields a DataItem, deleteDataItems yields a count. Probe a path that cannot
         // exist so neither call changes real state.
         Uri probe = new Uri.Builder().scheme("wear").authority("watchsync").path("/probe").build();
@@ -356,7 +353,7 @@ final class WearWire {
             try {
                 Object result = await(method.invoke(data, probe));
                 if (result instanceof Number) deleteData = method;
-                else getData = method;
+                else if (result == null || dataItem.isInstance(result)) getData = method;
             } catch (Throwable ignored) {
             }
         }

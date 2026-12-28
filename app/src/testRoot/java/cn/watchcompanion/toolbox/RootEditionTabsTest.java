@@ -1,6 +1,7 @@
 package cn.watchcompanion.toolbox;
 
 import android.content.ComponentName;
+import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -170,6 +171,29 @@ public class RootEditionTabsTest {
         assertTrue("Access tab should show in-app notification listener section", accessTexts.contains("系统通知使用权"));
         assertTrue("Access tab should keep manual fallback link", accessTexts.contains("打开系统通知使用权页面"));
 
+        controller.pause().stop().destroy();
+    }
+
+    @Test
+    public void diagnosticSheetLaunchesTextPickerAndSurvivesCancellation() {
+        ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup();
+        MainActivity activity = controller.get();
+        activity.switchToTab(EditionCapabilities.accessTabIndex());
+        shadowOf(Looper.getMainLooper()).idle();
+        findClickableContainingText(activity.getWindow().getDecorView(), "诊断日志").performClick();
+        shadowOf(Looper.getMainLooper()).idle();
+        var sheet = ShadowDialog.getLatestDialog();
+        View content = sheet.getWindow().getDecorView();
+        assertTrue(collectText(content).contains("复制诊断日志"));
+        findClickableContainingText(content, "导出日志").performClick();
+        var request = shadowOf(activity).getNextStartedActivityForResult();
+        assertEquals(Intent.ACTION_CREATE_DOCUMENT, request.intent.getAction());
+        assertEquals("text/plain", request.intent.getType());
+        assertTrue(request.intent.getStringExtra(Intent.EXTRA_TITLE).endsWith(".txt"));
+        assertEquals(DiagnosticReport.CREATE_DOCUMENT, request.requestCode);
+        activity.onActivityResult(request.requestCode, MainActivity.RESULT_CANCELED, null);
+        assertTrue(sheet.isShowing());
+        sheet.dismiss();
         controller.pause().stop().destroy();
     }
 

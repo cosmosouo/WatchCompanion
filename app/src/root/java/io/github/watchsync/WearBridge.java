@@ -1,5 +1,6 @@
 package io.github.watchsync;
 
+import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -26,6 +27,7 @@ final class WearBridge {
     static final String GMS = "com.google.android.gms.wearable.";
     static final String DND_PATH = "/w_module_sec_watch_setting/phone/dnd/dnd_turn_on_now";
     private static final String ALARM_ITEM = "/c_alarm/item/";
+    private static final String DELETE_ALARM_ITEM = "/c_alarm/del_item";
     private static final String CLOCK_INFO = "/c_alarm/clockpackage_info";
     static final String ALARM_NOTI_MAP = "/c_alarm/noti_map";
     static final String ALARM_CAPABILITY = "/w_alarm/capability";
@@ -45,6 +47,7 @@ final class WearBridge {
     private final Map<Integer, String> sentPayloads = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<Integer, String> sentRows = new HashMap<>();
     private final Set<Integer> published;
+    private int recoveryCheckpoint;
     private final SharedPreferences.OnSharedPreferenceChangeListener optionListener;
     private volatile boolean advertised;
     private static final String ALARM_STOP = "/c_alarm/stopped";
@@ -55,10 +58,17 @@ final class WearBridge {
     private String lastSleepSchedule;
     private String lastAlarmNotiMap;
     private volatile boolean bridgeObserversRegistered;
+    private volatile boolean dndObserverRegistered;
     private volatile boolean cameraObserverRegistered;
     private long lastCameraLaunch;
 
-    private record DndState(int filter, int duration, long end) { }
+    record DndState(int filter, int duration, long end) {
+        static DndState from(int filter, int duration, long end, long now) {
+            if (filter < NotificationManager.INTERRUPTION_FILTER_ALL || filter > NotificationManager.INTERRUPTION_FILTER_ALARMS) return null;
+            boolean timed = filter != NotificationManager.INTERRUPTION_FILTER_ALL && end > now;
+            return new DndState(filter, timed ? duration : 0, timed ? end : 0L);
+        }
+    }
 
     WearBridge(Context context, ClassLoader loader, SharedPreferences options) {
         this.wire = WearWire.of(loader);
@@ -91,6 +101,7 @@ final class WearBridge {
             } catch (NumberFormatException ignored) { }
         }
         advertised = ledger.getBoolean("advertised", false);
+        recoveryCheckpoint = ledger.getInt("alarm_recovered_until", -1);
     }
 
     @android.annotation.SuppressLint("ApplySharedPref")
@@ -113,6 +124,15 @@ final class WearBridge {
     }
 
     private void ensureObserversRegistered() {
+        if (!dndObserverRegistered) {
+            try {
+                context.getContentResolver().registerContentObserver(Settings.Global.getUriFor("zen_mode"), false,
+                    ClockBridge.observe(() -> worker.execute(() -> WatchModule.safely("phone DND change", this::sendDnd))));
+                dndObserverRegistered = true;
+            } catch (RuntimeException failure) {
+                DiagnosticLog.syncError(DiagnosticLog.DND, "observe_failed", failure);
+            }
+        }
         if (!bridgeObserversRegistered) {
             try {
                 context.getContentResolver().registerContentObserver(SyncProvider.CLOCK_EVENT, false, ClockBridge.observe(this::refresh));
@@ -146,6 +166,9 @@ final class WearBridge {
         worker.schedule(() -> {
             ensureObserversRegistered();
             wire.bind(context);
+            lastDnd = null;
+            sentRows.clear();
+            lastAlarmNotiMap = null;
             WatchModule.safely("init notification settings", this::ensureNotificationSettingsInitialized);
             WatchModule.safely("watch reconnect reconcile", this::reconcileSafely);
             MessagesBridge.triggerRefresh();
@@ -188,6 +211,7 @@ final class WearBridge {
             reconcileAlarmRecords(state, alarmSync, wakeSync);
         } catch (Exception e) {
             Log.w("WatchSync", "Native alarm transport unavailable", e);
+            DiagnosticLog.syncError(DiagnosticLog.ALARM, "reconcile_failed", e);
             status("watch", "transport_failed");
         }
         WatchModule.safely("native alarm alerts", () -> forwardRing(state, alarmSync, wakeSync));
@@ -199,6 +223,7 @@ final class WearBridge {
         try {
             Set<String> connected = nodes();
             if (connected.isEmpty()) {
+                lastDnd = null;
                 status("connection", "disconnected");
                 WatchModule.safely("clear disconnected watch battery",
                     () -> WatchBatteryBridge.pollStoredBattery(context, false));
@@ -230,18 +255,15 @@ final class WearBridge {
         if (canAdvertise) {
             WatchModule.safely("publish alarm notification map", this::publishAlarmNotificationMap);
         }
-        if (canAdvertise || advertised) {
-            for (int id : Set.copyOf(published)) {
-                boolean isWake = id == WAKE_ID;
-                boolean stale = isWake ? (!wake || freshWake) : (!alarms || freshAlarm);
-                if (stale && !wanted.containsKey(id)) {
-                    deleteOwnedItem(ALARM_ITEM + id);
-                    sentPayloads.remove(id);
-                    sentRows.remove(id);
-                    published.remove(id);
-                    saveLedger();
-                }
+        if (alarms && freshAlarm) {
+            int checkpoint = AlarmIdentity.recoverRetired(recoveryCheckpoint, state.getInt("alarm_next", -1),
+                wanted.keySet(), published);
+            if (checkpoint != recoveryCheckpoint) {
+                recoveryCheckpoint = checkpoint;
+                saveLedger();
             }
+        }
+        if (canAdvertise) {
             for (var entry : wanted.entrySet()) {
                 int id = entry.getKey();
                 String row = entry.getValue().toString();
@@ -251,16 +273,54 @@ final class WearBridge {
                     putString(item, "alarmItem", payload);
                     // Journal before sending. If put succeeds and the process dies, cleanup can retry.
                     if (published.add(id)) saveLedger();
-                    put(item);
+                    putConfirmed(item);
                     sentPayloads.put(id, payload);
                     sentRows.put(id, row);
+                    DiagnosticLog.alarm("published", id == WAKE_ID ? "wake" : "regular");
                 }
             }
         }
+        boolean pendingRemoval = false;
+        Set<String> connected = null;
+        for (int id : Set.copyOf(published)) {
+            boolean authoritative = id == WAKE_ID ? !wake || freshWake : !alarms || freshAlarm;
+            if (!authoritative || wanted.containsKey(id)) continue;
+            sentPayloads.remove(id);
+            sentRows.remove(id);
+            try {
+                if (connected == null) connected = nodes();
+                if (!retireAlarm(id, connected)) {
+                    pendingRemoval = true;
+                    break;
+                }
+                published.remove(id);
+                saveLedger();
+            } catch (Exception error) {
+                pendingRemoval = true;
+                DiagnosticLog.syncError(DiagnosticLog.ALARM, "remove_pending", error);
+                break;
+            }
+        }
         if (!alarms && !wake && advertised) advertise(false);
-        if (canAdvertise) {
+        if (pendingRemoval) {
+            status("watch", "alarm_removal_pending");
+        } else if (canAdvertise) {
             status("watch", "alarm_queued:" + wanted.size());
         }
+    }
+
+    private boolean retireAlarm(int id, Set<String> peers) throws Exception {
+        if (peers.isEmpty()) return false;
+        Object deleted = wire.delete(ownedItemUri(ALARM_ITEM + id));
+        if (!(deleted instanceof Number count) || count.intValue() < 0) {
+            throw new IllegalStateException("Alarm deletion unavailable");
+        }
+        byte[] payload = Integer.toString(id).getBytes(StandardCharsets.UTF_8);
+        for (String peer : peers) {
+            if (wire.send(peer, DELETE_ALARM_ITEM, payload) == null) return false;
+        }
+        DiagnosticLog.alarm("removal_sent", count.intValue() == 0 ? "watch_cleanup" : "phone_and_watch");
+        return true;
     }
 
     static String buildAlarmNotificationMapPayload(Set<String> connectedNodes) throws Exception {
@@ -394,7 +454,8 @@ final class WearBridge {
     private void saveLedger() {
         Set<String> ids = new HashSet<>();
         for (int id : published) ids.add(Integer.toString(id));
-        ledger.edit().putStringSet("published", ids).putBoolean("advertised", advertised).commit();
+        ledger.edit().putStringSet("published", ids).putBoolean("advertised", advertised)
+            .putInt("alarm_recovered_until", recoveryCheckpoint).commit();
     }
 
     private void forwardRing(Bundle state, boolean alarms, boolean wake) throws Exception {
@@ -651,21 +712,90 @@ final class WearBridge {
             return;
         }
         Bundle state = SyncProvider.call(context, "get_dnd", null, null);
-        if (state == null || !state.getBoolean("access")) return;
-        int filter = state.getInt("filter");
-        if (filter < 1) return;
-        long end = state.getLong("end_at_ms");
-        boolean timed = filter != 1 && end > System.currentTimeMillis();
-        DndState next = new DndState(filter, timed ? state.getInt("duration_minutes") : 0, timed ? end : 0L);
-        if (next.equals(lastDnd)) return;
+        if (state == null) return;
+        DndState next = DndState.from(state.getInt("filter"), state.getInt("duration_minutes"),
+            state.getLong("end_at_ms"), System.currentTimeMillis());
+        if (next == null || next.equals(lastDnd) || nodes().isEmpty()) return;
+        boolean enabled = next.filter() != NotificationManager.INTERRUPTION_FILTER_ALL;
         var item = dataItem(DND_PATH);
         putString(item, "from", "phone");
-        putBoolean(item, "booleanIsChecked", filter != 1);
+        putLong(item, "time", System.currentTimeMillis());
+        putBoolean(item, "booleanIsChecked", enabled);
+        putInt(item, "intZenAutomaticActive", 0);
         putInt(item, "intZenDuration", next.duration());
         putLong(item, "longZenDurationEndtime", next.end());
-        put(item);
+        putConfirmed(item);
         lastDnd = next;
+        DiagnosticLog.dnd("phone_published", "enabled=" + enabled + " timed=" + (next.end() > 0));
         status("modes", "dnd_queued");
+    }
+
+    static JSONObject alarmChange(String path, String data) throws JSONException {
+        if ("/w_alarm/for_clock".equals(path)) return forwardedAlarmEdit(data);
+        boolean delete = "/w_alarm/delete".equals(path);
+        if (!delete && !"/w_alarm/update".equals(path)) return null;
+        int id = extractAlarmActionId(data);
+        if (!AlarmIdentity.owns(id) && !AlarmMapping.owns(id)) return null;
+        JSONObject change = new JSONObject().put("id", id);
+        if (delete) return change.put("op", "delete");
+        JSONObject item = new JSONObject(data);
+        Object enabled = item.opt("active");
+        int active = enabled instanceof Boolean flag ? (flag ? 1 : 0) : item.optInt("active", -1);
+        int time = item.optInt("alarmTime", -1);
+        if ((active != 0 && active != 1) || time < 0 || time > 2359 || time % 100 > 59) return null;
+        return change.put("op", "update").put("time", time).put("active", active);
+    }
+
+    private static JSONObject forwardedAlarmEdit(String data) {
+        if (data == null) return null;
+        try {
+            JSONObject envelope = new JSONObject(data);
+            if (!"edit_alarm".equals(envelope.opt("action"))) return null;
+            Object extra = envelope.opt("extra");
+            if (extra instanceof String encoded) extra = new JSONObject(encoded);
+            if (!(extra instanceof JSONObject edit)
+                    || !(edit.opt("item_id") instanceof Integer id) || !AlarmIdentity.owns(id)
+                    || !(edit.opt("hour") instanceof Integer hour) || hour < 0 || hour > 23
+                    || !(edit.opt("minute") instanceof Integer minute) || minute < 0 || minute > 59
+                    || !(edit.opt("alarm_activate") instanceof Boolean enabled)
+                    || !(edit.opt("is_saved") instanceof Boolean saved)) return null;
+            JSONObject change = new JSONObject().put("op", "update").put("id", id)
+                .put("active", enabled ? 1 : 0).put("time", hour * 100 + minute);
+            if (!saved) change.put("toggle_only", true);
+            return change;
+        } catch (JSONException invalid) {
+            return null;
+        }
+    }
+
+    private void queueAlarmChange(JSONObject command) throws Exception {
+        int id = command.getInt("id");
+        Bundle state = SyncProvider.call(context, "get_clock", null, null);
+        if (state == null || !usable(state, "a") || !state.getBoolean("alarm_identity")) {
+            DiagnosticLog.alarm("change_skipped", "snapshot_unavailable");
+            return;
+        }
+        Map<Integer, JSONObject> current = new HashMap<>();
+        collect(current, state.getString("a"), false);
+        if (!current.containsKey(id)) {
+            if (published.contains(id) || AlarmIdentity.issued(id, state.getInt("alarm_next", -1))) {
+                if (published.add(id)) saveLedger();
+                refresh();
+            }
+            DiagnosticLog.alarm("change_skipped", "retired_id");
+            return;
+        }
+        if (!published.contains(id)) {
+            DiagnosticLog.alarm("change_skipped", "not_published");
+            return;
+        }
+        if (SyncProvider.call(context, "queue", null, SyncProvider.value(command.toString())) == null) {
+            status("watch", "transport_failed");
+            DiagnosticLog.alarm("change_skipped", "queue_unavailable");
+            return;
+        }
+        DiagnosticLog.alarm("queued", command.getString("op"));
+        sentRows.remove(id);
     }
 
     boolean handleMessage(Object message, boolean timer) throws Exception {
@@ -681,29 +811,21 @@ final class WearBridge {
         byte[] bytes = (byte[]) Reflect.invoke(message, "getData", NONE);
         if (bytes == null || bytes.length > 16_384) return false;
         String data = new String(bytes, StandardCharsets.UTF_8);
-        JSONObject command = new JSONObject();
+        JSONObject command;
         switch (path) {
-            case "/w_alarm/update" -> {
-                JSONObject info = new JSONObject(data);
-                int id = info.getInt("id");
-                if (!AlarmIdentity.owns(id)) return AlarmMapping.owns(id);
-                command.put("op", "update").put("id", id).put("time", info.getInt("alarmTime"))
-                    .put("active", info.getInt("active"));
-            }
-            case "/w_alarm/delete" -> {
-                int id = Integer.parseInt(data);
-                if (!AlarmIdentity.owns(id)) return AlarmMapping.owns(id);
-                command.put("op", "delete").put("id", id);
+            case "/w_alarm/update", "/w_alarm/delete", "/w_alarm/for_clock" -> {
+                command = alarmChange(path, data);
+                if (command == null) return false;
             }
             case "/w_alarm/snooze", "/w_alarm/dismiss" -> {
-                command.put("op", path.endsWith("snooze") ? "alarm_snooze" : "alarm_dismiss");
+                command = new JSONObject().put("op", path.endsWith("snooze") ? "alarm_snooze" : "alarm_dismiss");
             }
             case "/w_timer/dismiss", "/w_timer/restart" -> {
                 long echoedTime;
                 try { echoedTime = new JSONObject(data).optLong("currentTime"); }
                 catch (JSONException invalid) { return true; }
                 if (echoedTime <= 0) return true;
-                command.put("op", path.endsWith("restart") ? "timer_restart" : "timer_dismiss")
+                command = new JSONObject().put("op", path.endsWith("restart") ? "timer_restart" : "timer_dismiss")
                     .put("time", echoedTime);
             }
             default -> { return false; }
@@ -723,16 +845,23 @@ final class WearBridge {
                         on(Config.ALARMS), on(Config.BEDTIME));
                     if (resolved == null) return;
                     command.put("id", resolved.getInt("id")).put("session", resolved.getLong("session"));
-                } else {
-                    if (!on(Config.ALARMS)) return;
-                    if (command.has("id") && !sentPayloads.containsKey(command.getInt("id"))) return;
+                } else if (!on(Config.ALARMS)) return;
+                if (!nodes().contains(node) || !capabilityNodes(timer ? TIMER_CAPABILITY : ALARM_CAPABILITY).contains(node)) {
+                    if (!timer) DiagnosticLog.alarm("change_skipped", "peer_unavailable");
+                    return;
                 }
-                if (!nodes().contains(node) || !capabilityNodes(timer ? TIMER_CAPABILITY : ALARM_CAPABILITY).contains(node)) return;
+                if (!timer && !alarmAlertAction) {
+                    queueAlarmChange(command);
+                    return;
+                }
                 if (SyncProvider.call(context, "queue", null,
                         SyncProvider.value(command.toString())) == null) {
                     status("watch", "transport_failed");
                 }
-            } catch (Exception e) { Log.w("WatchSync", "Unable to deliver Watch command", e); }
+            } catch (Exception e) {
+                if (!timer) DiagnosticLog.syncError(DiagnosticLog.ALARM, "delivery_failed", e);
+                Log.w("WatchSync", "Unable to deliver Watch command", e);
+            }
         });
         return true;
     }
@@ -924,7 +1053,10 @@ final class WearBridge {
                 request.putInt("duration_minutes", duration);
                 request.putLong("end_at_ms", end);
                 SyncProvider.call(context, "dnd_request", null, request);
-            } catch (Exception e) { Log.w("WatchSync", "Unable to apply watch DND", e); }
+            } catch (Exception e) {
+                DiagnosticLog.syncError(DiagnosticLog.DND, "apply_failed", e);
+                Log.w("WatchSync", "Unable to apply watch DND", e);
+            }
         });
     }
 
@@ -973,8 +1105,12 @@ final class WearBridge {
         return wire.item(path);
     }
 
-    private void put(Object item) throws Exception {
-        wire.put(wire.asPutDataRequest(item));
+    private Object put(Object item) throws Exception {
+        return wire.put(wire.asPutDataRequest(item));
+    }
+
+    private void putConfirmed(Object item) throws Exception {
+        if (put(item) == null) throw new IllegalStateException("Wear data write unavailable");
     }
 
     private void putString(Object item, String key, String value) throws Exception {

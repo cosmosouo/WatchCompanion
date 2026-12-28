@@ -100,6 +100,7 @@ public final class MainActivity extends Activity {
             @Override public void openInstallerSheet() { installerSheet(); }
             @Override public void openHistoryPicker() { historyAppPickerSheet(); }
             @Override public void openPermissionsTab() { switchToTab(EditionCapabilities.accessTabIndex()); }
+            @Override public void openDiagnosticLog() { DiagnosticReport.show(MainActivity.this, u); }
             @Override public void openPairingGuide() { guides.pairingSheet(); }
             @Override public void openBackgroundGuide() { guides.backgroundSheet(); }
             @Override public void openSyncGuide() { guides.syncSheet(); }
@@ -811,7 +812,7 @@ public final class MainActivity extends Activity {
                     }
                     if (remaining.isEmpty()) {
                         if (includesStore) apps.prefs.edit().putLong("checked." + store.key, System.currentTimeMillis()).apply();
-                        finishWork(); note("已取得 " + ok[0] + " / " + count + " 项来源信息");
+                        finishCheck(store, ok[0], count);
                     } else {
                         setProgress("检查版本 · 剩余 " + pending[0] + " 项", 100 * (count - pending[0]) / count);
                         checkIndividualVersions(remaining, installedCodes, store, includesStore, count, pending, ok);
@@ -843,11 +844,16 @@ public final class MainActivity extends Activity {
                     else { releases.remove(id); issues.put(id, u.tr("检查失败") + " · " + reason); }
                     if (--pending[0] == 0) {
                         if (includesStore) apps.prefs.edit().putLong("checked." + store.key, System.currentTimeMillis()).apply();
-                        finishWork(); note("已取得 " + ok[0] + " / " + count + " 项来源信息");
+                        finishCheck(store, ok[0], count);
                     } else setProgress("检查版本 · 剩余 " + pending[0] + " 项", 100 * (count - pending[0]) / count);
                 });
             });
         }
+    }
+    private void finishCheck(Catalog.Store store, int succeeded, int count) {
+        DiagnosticReport.record(this, "check " + store.name() + " ok=" + succeeded + " total=" + count);
+        finishWork();
+        note("已取得 " + succeeded + " / " + count + " 项来源信息");
     }
     private void findDownloads(String id) {
         Catalog.Release current = releases.get(id);
@@ -961,12 +967,14 @@ public final class MainActivity extends Activity {
         workers.execute(() -> {
             try {
                 transfers.resume(paused, networkMonitor, report);
+                DiagnosticReport.record(this, "resume verified");
                 ui(() -> { finishWork(); if (hasWindowFocus()) launchInstaller(); else note("安装包已校验，可点继续安装"); });
             } catch (Transfers.PausedOnMeteredException e) {
                 ui(() -> { finishWork(); note(e.getMessage()); });
             } catch (CancellationException e) {
                 ui(() -> { finishWork(); note("已取消"); });
             } catch (Exception e) {
+                DiagnosticReport.record(this, "resume failed " + e.getClass().getSimpleName());
                 ui(() -> { finishWork(); message(u.tr("继续下载失败"), NetworkErrors.message(e, u.language)); });
             }
         });
@@ -981,11 +989,14 @@ public final class MainActivity extends Activity {
         };
         workers.execute(()->{try{
             if(uri!=null)transfers.importFile(uri,id,report);else transfers.download(id,release,source,networkMonitor,report);
+            DiagnosticReport.record(this, uri == null ? "download verified" : "import verified");
             ui(()->{finishWork();if(hasWindowFocus())launchInstaller();else note("安装包已校验，可点继续系统安装");});
         }catch(Transfers.PausedOnMeteredException e){
             ui(()->{finishWork();note(e.getMessage());});
         }catch(CancellationException e){ui(()->{finishWork();note("已取消");});}
-        catch(Exception e){ui(()->{finishWork();
+        catch(Exception e){
+            DiagnosticReport.record(this, (uri == null ? "download" : "import") + " failed " + e.getClass().getSimpleName());
+            ui(()->{finishWork();
             if (uri == null && pluginSource(id).isEmpty()) {
                 u.modal(u.tr("下载未完成"), NetworkErrors.message(e, u.language))
                         .negative("关闭", null)
@@ -1067,6 +1078,17 @@ public final class MainActivity extends Activity {
         install.setClipData(ClipData.newRawUri("APK",uri));install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);go(install);
     }
     @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);
+        if (request == DiagnosticReport.CREATE_DOCUMENT && result == RESULT_OK) {
+            Uri target = data == null ? null : data.getData();
+            workers.execute(() -> {
+                try {
+                    DiagnosticReport.save(getApplicationContext(), target);
+                    toast(u.tr("日志已导出"));
+                } catch (java.io.IOException | RuntimeException failure) {
+                    toast(u.tr("导出失败，请重新选择保存位置"));
+                }
+            });
+        }
         if(request==PICK && result==RESULT_OK && data!=null && data.getData()!=null && !busy)stage(pickId,null,data.getData(),"本地文件");
         if(request==SOURCES && apps.pm.canRequestPackageInstalls() && !busy)installReady();
     }

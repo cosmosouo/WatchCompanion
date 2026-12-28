@@ -88,7 +88,7 @@ final class ClockBridge {
         refresh();
     }
 
-    private synchronized void refresh() {
+    synchronized void refresh() {
         if (pending != null) pending.cancel(false);
         pending = worker.schedule(this::sendSnapshot, 250, TimeUnit.MILLISECONDS);
     }
@@ -102,8 +102,13 @@ final class ClockBridge {
     private void sendSnapshot() {
         Bundle output = new Bundle();
         if (Config.enabled(prefs, Config.ALARMS, false)) {
-            readSnapshot(output, "a", this::alarmSnapshot);
-            if (output.containsKey("a")) output.putBoolean("alarm_identity", true);
+            synchronized (alarmIdentity) {
+                if (alarmInsertTracked) readSnapshot(output, "a", this::readAlarms);
+                if (output.containsKey("a")) {
+                    output.putBoolean("alarm_identity", true);
+                    output.putInt("alarm_next", alarmIdentity.nextId());
+                }
+            }
         }
         if (Config.enabled(prefs, Config.BEDTIME, false)) readSnapshot(output, "b", this::wakeSnapshot);
         if (Config.sleepSyncEnabled(prefs)) readSnapshot(output, "sleep", this::sleepSchedule);
@@ -116,6 +121,7 @@ final class ClockBridge {
             status("clock", "snapshot_ready");
         } catch (RuntimeException e) {
             Log.w("WatchSync", "Clock snapshot could not be posted", e);
+            DiagnosticLog.syncError(DiagnosticLog.ALARM, "snapshot_post_failed", e);
             status("clock", "snapshot_failed");
         }
     }
@@ -126,6 +132,7 @@ final class ClockBridge {
             if (snapshot != null) output.putString(key, snapshot.toString());
         } catch (Exception e) {
             Log.w("WatchSync", "Clock snapshot unavailable for " + key, e);
+            if ("a".equals(key) || "b".equals(key)) DiagnosticLog.syncError(DiagnosticLog.ALARM, "snapshot_read_failed", e);
             status("clock", "snapshot_failed");
         }
     }
@@ -155,11 +162,6 @@ final class ClockBridge {
     }
 
     void alarmInsertTracked() { alarmInsertTracked = true; }
-
-    private JSONArray alarmSnapshot() throws Exception {
-        if (!alarmInsertTracked) return null;
-        synchronized (alarmIdentity) { return readAlarms(); }
-    }
 
     private JSONArray readAlarms() throws Exception {
         JSONArray result = new JSONArray();
@@ -462,6 +464,7 @@ final class ClockBridge {
                     }
                 } catch (Exception e) {
                     Log.w("WatchSync", "Watch command failed", e);
+                    DiagnosticLog.syncError(DiagnosticLog.ALARM, "command_failed", e);
                     status("clock", "command_failed");
                 } finally {
                     if (acknowledge) SyncProvider.call(context, "ack", null, entry);
@@ -481,7 +484,13 @@ final class ClockBridge {
         }
         if (alarmInsertTracked && Config.enabled(prefs, Config.ALARMS, false)
                 && ("update".equals(operation) || "delete".equals(operation))) {
-            synchronized (alarmIdentity) { applyRecord(command, operation); }
+            try {
+                boolean applied;
+                synchronized (alarmIdentity) { applied = applyRecord(command, operation); }
+                DiagnosticLog.alarm(operation, applied ? "verified" : "stale_or_unconfirmed");
+            } finally {
+                refresh();
+            }
         }
         return true;
     }
@@ -553,20 +562,25 @@ final class ClockBridge {
         }
     }
 
-    private void applyRecord(JSONObject command, String operation) throws Exception {
+    private Cursor queryAlarm(int phoneId) {
+        return context.getContentResolver().query(ALARMS, PROJECTION, "_id=? AND type=0",
+            new String[]{Integer.toString(phoneId)}, null);
+    }
+
+    private boolean applyRecord(JSONObject command, String operation) throws Exception {
         int watchId = command.getInt("id");
         int id = alarmIdentity.phoneId(watchId);
-        if (id < 0) return;
+        if (id < 0) return false;
         Class<?> alarmType = Reflect.type(loader, CLOCK_ROOT + "Alarm");
         Object alarm;
         int currentHour;
         int currentMinute;
         int currentDays;
-        try (Cursor cursor = context.getContentResolver().query(ContentUris.withAppendedId(ALARMS, id),
-                PROJECTION, null, null, null)) {
-            if (cursor == null || !cursor.moveToFirst() || cursor.getInt(9) != 0 || cursor.getLong(11) != 0) return;
+        try (Cursor cursor = queryAlarm(id)) {
+            if (cursor == null || !cursor.moveToFirst() || cursor.getInt(0) != id
+                    || cursor.getInt(9) != 0 || cursor.getLong(11) != 0) return false;
             boolean activeRingTarget = ringingAlarm != null && id == ringingId && watchId == ringingWatchId;
-            if (!activeRingTarget && !alarmIdentity.matches(watchId, alarmVersion(cursor))) return;
+            if (!activeRingTarget && !alarmIdentity.matches(watchId, alarmVersion(cursor))) return false;
             currentHour = cursor.getInt(1);
             currentMinute = cursor.getInt(2);
             currentDays = cursor.getInt(3);
@@ -576,26 +590,45 @@ final class ClockBridge {
         if ("delete".equals(operation)) {
             Reflect.method(helper, "deleteAlarm", Context.class, Integer[].class)
                 .invoke(null, context, new Integer[]{id});
-        } else if ("update".equals(operation)) {
-            int time = command.getInt("time");
-            int hour = time / 100;
-            int minute = time % 100;
-            if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return;
-            boolean enabled = command.getInt("active") == 1;
-            if (!enabled && ringingAlarm != null && id == ringingId
-                    && hour == currentHour && minute == currentMinute) {
-                if (Config.enabled(prefs, Config.RING, false)) {
-                    applyAlarmAlertAction("alarm_dismiss", 0L, watchId);
-                }
-                if (currentDays != 0) {
-                    refresh();
-                    return;
-                }
+            try (Cursor remaining = queryAlarm(id)) {
+                if (remaining == null || remaining.moveToFirst()) return false;
             }
+            alarmIdentity.invalidate(id);
+            return true;
+        }
+        int time = command.optBoolean("toggle_only", false)
+            ? currentHour * 100 + currentMinute : command.getInt("time");
+        int hour = time / 100;
+        int minute = time % 100;
+        int active = command.getInt("active");
+        if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || (active != 0 && active != 1)) return false;
+        boolean enabled = active == 1;
+        boolean sameTime = hour == currentHour && minute == currentMinute;
+        if (!enabled && ringingAlarm != null && id == ringingId && sameTime) {
+            if (Config.enabled(prefs, Config.RING, false)) applyAlarmAlertAction("alarm_dismiss", 0L, watchId);
+            if (currentDays != 0) return false;
+        }
+        java.lang.reflect.Method toggle = sameTime ? enableAlarmMethod(helper) : null;
+        if (toggle != null) {
+            toggle.invoke(null, context, id, enabled);
+        } else {
             Reflect.field(alarmType, "hour").setInt(alarm, hour);
             Reflect.field(alarmType, "minutes").setInt(alarm, minute);
             Reflect.field(alarmType, "enabled").setBoolean(alarm, enabled);
             Reflect.method(helper, "setAlarm", Context.class, alarmType).invoke(null, context, alarm);
+        }
+        try (Cursor updated = queryAlarm(id)) {
+            if (updated == null || !updated.moveToFirst() || updated.getInt(0) != id
+                    || updated.getInt(1) != hour || updated.getInt(2) != minute || updated.getInt(5) != active) return false;
+            return alarmIdentity.acceptWatchEdit(watchId, alarmVersion(updated));
+        }
+    }
+
+    private static java.lang.reflect.Method enableAlarmMethod(Class<?> helper) {
+        try {
+            return Reflect.method(helper, "enableAlarm", Context.class, int.class, boolean.class);
+        } catch (NoSuchMethodException unavailable) {
+            return null;
         }
     }
 

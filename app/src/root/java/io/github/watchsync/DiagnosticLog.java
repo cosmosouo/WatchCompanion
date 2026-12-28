@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Pattern;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -25,10 +26,32 @@ final class DiagnosticLog {
     static final int MAX_ENTRIES = 400;
     static final String CAMERA = "camera";
     static final String HEALTH = "health";
+    static final String ALARM = "alarm";
+    static final String DND = "dnd";
+    private static final Pattern NEWLINE = Pattern.compile("[\\r\\n]+");
+    private static final Pattern URI = Pattern.compile("(?i)(?:https?|content|file)://\\S+");
+    private static final Pattern SECRET = Pattern.compile("(?i)\\b(token|session|authorization|account|password)\\s*[:=]\\s*(?:(?:Bearer|Basic)\\s+)?[^,;\\s]+");
+    private static final Pattern MAC = Pattern.compile("(?i)\\b(?:[0-9A-F]{2}:){5}[0-9A-F]{2}\\b");
+    private static final Pattern NODE_ID = Pattern.compile("(?i)\\b[0-9a-f]{6,}(?:[-_][0-9a-f]{3,})+\\b");
+    private static final Pattern NODE_NAME = Pattern.compile("(?i)(?:node|watch|peer|device|token|session)[-_][A-Za-z0-9_-]{6,}");
+    private static final Pattern NODE_VALUE = Pattern.compile("(?i)((?:node|watch|peer|device|token|session)\\s+)([A-Za-z0-9_-]{2})[A-Za-z0-9_-]{3,}([A-Za-z0-9_-])");
     private static File file;
     private static Context processContext;
 
     private DiagnosticLog() {}
+
+    static void alarm(String event, String detail) {
+        write(ALARM, "info", event, detail, null);
+    }
+
+    static void dnd(String event, String detail) {
+        write(DND, "info", event, detail, null);
+    }
+
+    static void syncError(String category, String event, Throwable error) {
+        Throwable cause = error.getCause() != null ? error.getCause() : error;
+        write(category, "error", event, cause.getClass().getSimpleName(), null);
+    }
 
     static void camera(String event, String detail) {
         write(CAMERA, "info", event, detail, null);
@@ -90,7 +113,7 @@ final class DiagnosticLog {
     static synchronized void append(File target, String rawJson) throws JSONException {
         JSONObject entry = new JSONObject(rawJson);
         String category = entry.optString("category");
-        if (!CAMERA.equals(category) && !HEALTH.equals(category)) {
+        if (!CAMERA.equals(category) && !HEALTH.equals(category) && !DND.equals(category) && !ALARM.equals(category)) {
             throw new JSONException("Unknown diagnostic category");
         }
         append(target, category, entry.optString("level"), entry.optString("event"), rawJson);
@@ -107,11 +130,11 @@ final class DiagnosticLog {
         for (JSONObject entry : entries) {
             text.append(format.format(new Date(entry.optLong("time")))).append(' ')
                 .append(entry.optString("category")).append('/')
-                .append(entry.optString("level")).append(' ')
-                .append(entry.optString("event"));
-            String detail = entry.optString("detail");
+                .append(redact(entry.optString("level"))).append(' ')
+                .append(redact(entry.optString("event")));
+            String detail = redact(entry.optString("detail"));
             if (!detail.isEmpty()) text.append(" [").append(detail).append(']');
-            String error = entry.optString("error");
+            String error = redact(entry.optString("error"));
             if (!error.isEmpty()) text.append(" [").append(error).append(']');
             text.append('\n');
         }
@@ -123,11 +146,14 @@ final class DiagnosticLog {
     }
 
     static String redact(String input) {
-        if (input == null) return "";
-        String result = input.replaceAll("(?i)\\b(?:[0-9A-F]{2}:){5}[0-9A-F]{2}\\b", "00:…:F9");
-        result = result.replaceAll("(?i)\\b[0-9a-f]{6,}(?:[-_][0-9a-f]{3,})+\\b", "<node>");
-        result = result.replaceAll("(?i)(?:node|watch|peer|device|token|session)[-_][A-Za-z0-9_-]{6,}", "<node>");
-        result = result.replaceAll("(?i)((?:node|watch|peer|device|token|session)\\s+)([A-Za-z0-9_-]{2})[A-Za-z0-9_-]{3,}([A-Za-z0-9_-])", "$1$2…$3");
+        if (input == null || input.isEmpty()) return "";
+        String result = NEWLINE.matcher(input).replaceAll(" ");
+        result = URI.matcher(result).replaceAll("<uri>");
+        result = SECRET.matcher(result).replaceAll("$1=<redacted>");
+        result = MAC.matcher(result).replaceAll("00:…:F9");
+        result = NODE_ID.matcher(result).replaceAll("<node>");
+        result = NODE_NAME.matcher(result).replaceAll("<node>");
+        result = NODE_VALUE.matcher(result).replaceAll("$1$2…$3");
         return result.length() > 700 ? result.substring(0, 700) : result;
     }
 
@@ -181,7 +207,7 @@ final class DiagnosticLog {
         return new ArrayList<>(entries);
     }
 
-    static void clear(File target) {
+    static synchronized void clear(File target) {
         if (target != null && target.isFile()) target.delete();
     }
 }

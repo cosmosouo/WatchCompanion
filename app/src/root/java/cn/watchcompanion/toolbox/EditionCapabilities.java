@@ -1,8 +1,6 @@
 package cn.watchcompanion.toolbox;
 
 import android.Manifest;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -163,7 +161,7 @@ final class EditionCapabilities {
                 modesStatus);
         if (modesCat) {
             addSyncToggle(activity, modesCard, u, WatchSyncFacade.KEY_DND, "勿扰模式双向同步",
-                    "手机与手表实时双向同步勿扰状态与定时到期", false, active && watchReady);
+                    "同步勿扰开关与定时到期。请同时开启手表的「与手机同步勿扰」。", false, active && watchReady);
             addSyncToggle(activity, modesCard, u, WatchSyncFacade.KEY_SLEEP_SCHEDULE,
                     "就寝时间表同步",
                     clockReady ? "将小米时钟就寝作息时间表同步至手表" : "需在 LSPosed 勾选小米时钟作用域",
@@ -721,10 +719,7 @@ final class EditionCapabilities {
         u.gap(pairingCard, DesignTokens.SPACE_3);
         u.rule(pairingCard);
         u.gap(pairingCard, DesignTokens.SPACE_1);
-        int logCount = WatchSyncFacade.diagnosticEntryCount();
-        u.linkRow(pairingCard, R.drawable.ic_file, u.tr("诊断日志"),
-                logCount > 0 ? "已记录 " + logCount + " 条跨进程诊断事件" : "暂无诊断记录",
-                () -> showDiagnosticSheet(activity, u));
+        DiagnosticReport.addEntry(activity, pairingCard, u, WatchSyncFacade.diagnosticEntryCount());
     }
 
     private static void drawModuleBanner(LinearLayout page, CompanionUi u) {
@@ -753,29 +748,10 @@ final class EditionCapabilities {
                 13, u.muted, 400));
     }
 
-    private static void showDiagnosticSheet(MainActivity activity, CompanionUi u) {
-        UiOverlays.BottomSheet sheet = u.sheet(u.tr("诊断日志"));
-        String text = WatchSyncFacade.exportDiagnosticLog();
-        LinearLayout box = u.controls.card(u.subtle, u.border, DesignTokens.SPACE_3, DesignTokens.SPACE_3);
-        sheet.body.addView(box, CompanionUi.MATCH, CompanionUi.WRAP);
-        box.addView(u.mono(text, 11, u.ink));
-        u.gap(sheet.body, DesignTokens.SPACE_3);
-        sheet.body.addView(u.button("复制诊断日志", R.drawable.ic_file, true, () -> {
-            ClipboardManager cm = activity.getSystemService(ClipboardManager.class);
-            if (cm != null) {
-                cm.setPrimaryClip(ClipData.newPlainText("WatchCompanion Diagnostics", text));
-                activity.toast("已复制诊断日志到剪贴板");
-            }
-        }), CompanionUi.MATCH, CompanionUi.WRAP);
-        u.gap(sheet.body, DesignTokens.SPACE_2);
-        sheet.body.addView(u.controls.ghostButton("清空日志", R.drawable.ic_close, () -> {
-            WatchSyncFacade.clearDiagnosticLog();
-            sheet.dialog.dismiss();
-            activity.refreshUi();
-            activity.toast("已清空诊断日志");
-        }), CompanionUi.MATCH, CompanionUi.WRAP);
-        activity.showSheet(sheet, () -> showDiagnosticSheet(activity, u));
+    static String syncDiagnostics(Context context) {
+        return WatchSyncFacade.diagnosticState(context) + WatchSyncFacade.exportDiagnosticLog();
     }
+    static void clearSyncDiagnostics() { WatchSyncFacade.clearDiagnosticLog(); }
 
     private static void addCameraPermissionActions(MainActivity activity, LinearLayout card, CompanionUi ui,
                                                    CameraBluetoothAccess access, UiOverlays.BottomSheet guide) {

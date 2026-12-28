@@ -11,6 +11,92 @@ import org.json.JSONObject;
 import org.junit.Test;
 
 public class WearBridgePolicyTest {
+    @Test public void dndChangesClearExpiredOrDisabledTimersAndIgnoreUnknownFilters() {
+        assertNull(WearBridge.DndState.from(0, 15, 500, 200));
+        assertEquals(new WearBridge.DndState(1, 0, 0), WearBridge.DndState.from(1, 15, 500, 200));
+        assertEquals(new WearBridge.DndState(2, 15, 500), WearBridge.DndState.from(2, 15, 500, 200));
+        assertEquals(new WearBridge.DndState(2, 0, 0), WearBridge.DndState.from(2, 15, 500, 500));
+        assertEquals(new WearBridge.DndState(4, 0, 0), WearBridge.DndState.from(4, 0, 0, 200));
+    }
+
+    @Test public void acceptsToggleTimeAndDeleteForMirroredPhoneAlarmsOnly() throws Exception {
+        int id = 1_650_000_004;
+        String update = "/w_alarm/update";
+        String delete = "/w_alarm/delete";
+        JSONObject item = new JSONObject().put("id", id).put("active", false).put("alarmTime", 5);
+        JSONObject toggle = WearBridge.alarmChange(update, item.toString());
+        assertEquals(0, toggle.getInt("active"));
+        assertEquals(5, toggle.getInt("time"));
+        item.put("active", 1).put("alarmTime", 2359);
+        assertEquals(2359, WearBridge.alarmChange(update, item.toString()).getInt("time"));
+        assertEquals(id, WearBridge.alarmChange(delete, item.toString()).getInt("id"));
+        assertEquals("delete", WearBridge.alarmChange(delete, String.valueOf(id)).getString("op"));
+        assertNull(WearBridge.alarmChange(delete, "12"));
+        assertNull(WearBridge.alarmChange(delete, String.valueOf(WearBridge.WAKE_ID)));
+        assertNull(WearBridge.alarmChange("/w_alarm/deletewear", item.toString()));
+        assertNull(WearBridge.alarmChange(update, item.put("alarmTime", 1260).toString()));
+        assertNull(WearBridge.alarmChange(update, item.put("alarmTime", 100).put("active", 3).toString()));
+    }
+
+    @Test public void watch7ForwardedSwitchesAreNotTimeEdits() throws Exception {
+        JSONObject edit = new JSONObject().put("item_id", 1_650_000_011).put("hour", 21).put("minute", 37)
+            .put("is_saved", false).put("alarm_name", "private").put("alarm_repeat", 1);
+        for (boolean enabled : new boolean[]{false, true}) {
+            edit.put("alarm_activate", enabled);
+            String payload = new JSONObject().put("action", "edit_alarm").put("extra", edit.toString()).toString();
+            JSONObject command = WearBridge.alarmChange("/w_alarm/for_clock", payload);
+            assertEquals("update", command.getString("op"));
+            assertEquals(1_650_000_011, command.getInt("id"));
+            assertEquals(enabled ? 1 : 0, command.getInt("active"));
+            assertTrue(command.getBoolean("toggle_only"));
+            assertFalse(command.has("alarm_name"));
+            assertFalse(command.has("alarm_repeat"));
+        }
+    }
+
+    @Test public void watch7SavedEditsUseTheSameTimeFormatAsLegacyUpdates() throws Exception {
+        int id = 1_650_000_011;
+        JSONObject edit = new JSONObject().put("item_id", id).put("alarm_activate", true).put("is_saved", true);
+        for (int time : new int[]{0, 5, 2139, 2359}) {
+            edit.put("hour", time / 100).put("minute", time % 100);
+            JSONObject envelope = new JSONObject().put("action", "edit_alarm").put("extra", edit.toString());
+            JSONObject command = WearBridge.alarmChange("/w_alarm/for_clock", envelope.toString());
+            JSONObject legacy = new JSONObject().put("id", id).put("alarmTime", time).put("active", 1);
+            JSONObject expected = WearBridge.alarmChange("/w_alarm/update", legacy.toString());
+            for (String field : new String[]{"op", "id", "time", "active"}) {
+                assertEquals(expected.get(field), command.get(field));
+            }
+            assertFalse(command.optBoolean("toggle_only"));
+            assertEquals(time, WearBridge.alarmChange("/w_alarm/for_clock", envelope.put("extra", edit).toString()).getInt("time"));
+        }
+    }
+
+    @Test public void watch7IgnoresMalformedUnrelatedAndNonMirroredCommands() throws Exception {
+        String path = "/w_alarm/for_clock";
+        JSONObject edit = new JSONObject().put("item_id", 1_650_000_011).put("hour", 21).put("minute", 37)
+            .put("alarm_activate", false).put("is_saved", true);
+        JSONObject envelope = new JSONObject().put("action", "edit_alarm");
+        assertNull(WearBridge.alarmChange(path, null));
+        assertNull(WearBridge.alarmChange(path, "{"));
+        assertNull(WearBridge.alarmChange(path, envelope.toString()));
+        assertNull(WearBridge.alarmChange(path, envelope.put("extra", "invalid").toString()));
+        for (String field : new String[]{"item_id", "hour", "minute", "alarm_activate", "is_saved"}) {
+            JSONObject missing = new JSONObject(edit.toString());
+            missing.remove(field);
+            assertNull(WearBridge.alarmChange(path, envelope.put("extra", missing.toString()).toString()));
+        }
+        for (Object[] invalid : new Object[][]{{"item_id", 12}, {"item_id", WearBridge.WAKE_ID},
+                {"item_id", 1_650_000_011L + (1L << 32)}, {"hour", 24}, {"minute", 60},
+                {"hour", -1}, {"minute", -1}, {"hour", 1.5}, {"alarm_activate", "false"}, {"is_saved", 2}}) {
+            JSONObject changed = new JSONObject(edit.toString()).put((String) invalid[0], invalid[1]);
+            assertNull(WearBridge.alarmChange(path, envelope.put("extra", changed.toString()).toString()));
+        }
+        envelope.put("extra", edit.toString());
+        for (String other : new String[]{"add_alarm", "delete_alarm", "editwear", ""}) {
+            assertNull(WearBridge.alarmChange(path, envelope.put("action", other).toString()));
+        }
+    }
+
     @Test public void forwardsClockAlertsWithoutDependingOnSamsungClockNotificationToggle() {
         assertTrue(WearBridge.shouldForwardClockAlert(false, true));
         assertFalse(WearBridge.shouldForwardClockAlert(true, true));
