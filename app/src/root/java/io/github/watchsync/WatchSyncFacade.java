@@ -1,7 +1,6 @@
 package io.github.watchsync;
 
 import android.Manifest;
-import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
@@ -598,62 +597,6 @@ public final class WatchSyncFacade {
                 if (onDone != null) onDone.accept(ok);
             });
         }, "shealth-restart").start();
-    }
-
-    public static boolean isExtendUnlockSystemUiScoped() {
-        return isPackageScoped(Config.SYSTEM_UI);
-    }
-
-    public static boolean hasExtendUnlockGoogleEntry(Context context) {
-        return ExtendUnlockSettings.hasGoogleEntry(context);
-    }
-
-    public static boolean canOpenExtendUnlock(Context context) {
-        return ExtendUnlockSettings.hasGoogleEntry(context)
-                || ExtendUnlockSettings.canOpenViaSystemUi(context, isExtendUnlockSystemUiScoped())
-                || ExtendUnlockSettings.canOpenDirectly(context);
-    }
-
-    public static boolean isScreenLockSet(Context context) {
-        return ExtendUnlockSettings.screenLockSet(context);
-    }
-
-    public static boolean openExtendUnlock(Activity activity) {
-        if (!ExtendUnlockSettings.screenLockSet(activity)) return false;
-        if (ExtendUnlockSettings.openViaRoot(activity)) return true;
-        if (ExtendUnlockSettings.canOpenViaSystemUi(activity, isExtendUnlockSystemUiScoped())
-                && ExtendUnlockSettings.openViaSystemUi(activity)) {
-            return true;
-        }
-        return ExtendUnlockSettings.openDirectly(activity)
-                || ExtendUnlockSettings.openSecuritySettings(activity);
-    }
-
-    public static void openExtendUnlockAsync(Activity activity, Consumer<Boolean> onResult) {
-        if (!ExtendUnlockSettings.screenLockSet(activity)) {
-            if (onResult != null) onResult.accept(false);
-            return;
-        }
-        Context appContext = activity.getApplicationContext();
-        boolean sysUiScoped = isExtendUnlockSystemUiScoped();
-        final Handler main = new Handler(Looper.getMainLooper());
-        new Thread(() -> {
-            boolean opened = ExtendUnlockSettings.openViaRoot(appContext);
-            main.post(() -> {
-                boolean ok = opened;
-                if (!ok && !activity.isFinishing() && !activity.isDestroyed()) {
-                    ok = (ExtendUnlockSettings.canOpenViaSystemUi(activity, sysUiScoped)
-                            && ExtendUnlockSettings.openViaSystemUi(activity))
-                            || ExtendUnlockSettings.openDirectly(activity)
-                            || ExtendUnlockSettings.openSecuritySettings(activity);
-                }
-                if (onResult != null) onResult.accept(ok);
-            });
-        }, "extend-unlock-open").start();
-    }
-
-    public static boolean openScreenLockSettings(Activity activity) {
-        return ExtendUnlockSettings.openScreenLockSettings(activity);
     }
 
     private static void updateWeatherPermission(Context context, SharedPreferences prefs) {

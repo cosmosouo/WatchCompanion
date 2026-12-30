@@ -1,5 +1,6 @@
 package cn.watchcompanion.toolbox.ui;
 
+import android.animation.ValueAnimator;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -11,6 +12,7 @@ import android.view.View;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.Button;
 import android.widget.CheckBox;
+import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
@@ -22,13 +24,23 @@ import android.widget.Space;
 import android.widget.Switch;
 import android.widget.TextView;
 import cn.watchcompanion.toolbox.R;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** Reusable Premium Minimalism UI components bound strictly to DesignTokens. */
 public final class UiControls {
+    private static final Typeface SANS_BASE = Typeface.create("sans-serif", Typeface.NORMAL);
+    private static final Typeface SANS_MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    private static final Typeface SANS_BOLD = Typeface.create("sans-serif", Typeface.BOLD);
+    private static final Typeface MONO_SEMIBOLD = Typeface.create(Typeface.MONOSPACE, 600, false);
+    private static final ConcurrentHashMap<Integer, Typeface> SANS_WEIGHT_CACHE = new ConcurrentHashMap<>();
     public final DesignTokens t;
 
     public UiControls(DesignTokens tokens) {
         this.t = tokens;
+    }
+
+    private static Typeface sansWeight(int weight) {
+        return SANS_WEIGHT_CACHE.computeIfAbsent(weight, value -> Typeface.create(SANS_BASE, value, false));
     }
 
     public LinearLayout column() {
@@ -68,7 +80,7 @@ public final class UiControls {
         view.setText(value);
         view.setTextSize(spSize);
         view.setTextColor(color);
-        view.setTypeface(Typeface.create(Typeface.create("sans-serif", Typeface.NORMAL), weight, false));
+        view.setTypeface(sansWeight(weight));
         view.setLineSpacing(0f, spSize >= 24 ? 1.12f : (spSize <= 14 ? 1.38f : 1.24f));
         return view;
     }
@@ -96,7 +108,7 @@ public final class UiControls {
 
     public TextView displayNumber(String value) {
         TextView view = mono(value, 40, t.textPrimary);
-        view.setTypeface(Typeface.create(Typeface.MONOSPACE, 600, false));
+        view.setTypeface(MONO_SEMIBOLD);
         view.setLetterSpacing(0f);
         view.setLineSpacing(0f, 1.0f);
         return view;
@@ -133,7 +145,7 @@ public final class UiControls {
         view.setClickable(true);
         if (pressScale) {
             view.setOnTouchListener((v, event) -> {
-                if (!v.isEnabled()) return false;
+                if (!v.isEnabled() || !ValueAnimator.areAnimatorsEnabled()) return false;
                 int actionCode = event.getActionMasked();
                 if (actionCode == MotionEvent.ACTION_DOWN) {
                     v.animate().scaleX(0.985f).scaleY(0.985f).setDuration(90).setInterpolator(new DecelerateInterpolator()).start();
@@ -165,7 +177,7 @@ public final class UiControls {
         button.setContentDescription(label);
         button.setTextSize(14);
         button.setTextColor(t.textSecondary);
-        button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        button.setTypeface(SANS_MEDIUM);
         button.setGravity(Gravity.CENTER);
         button.setSingleLine(true);
         button.setMinWidth(t.dp(DesignTokens.TOUCH_MIN));
@@ -195,7 +207,7 @@ public final class UiControls {
         button.setAllCaps(false);
         button.setTextSize(14);
         button.setLetterSpacing(0.01f);
-        button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        button.setTypeface(SANS_MEDIUM);
         button.setTextColor(fgColor);
         button.setStateListAnimator(null);
         button.setElevation(0f);
@@ -300,7 +312,7 @@ public final class UiControls {
         button.setText(label);
         button.setTextSize(15);
         button.setTextColor(t.textPrimary);
-        button.setTypeface(Typeface.create("sans-serif", checked ? Typeface.BOLD : Typeface.NORMAL));
+        button.setTypeface(checked ? SANS_BOLD : SANS_BASE);
         button.setMinimumHeight(t.dp(DesignTokens.TOUCH_MIN));
         button.setButtonTintList(t.checkableTint());
         pad(button, DesignTokens.SPACE_2, DesignTokens.SPACE_2);
@@ -318,7 +330,7 @@ public final class UiControls {
         toggle.setText(label);
         toggle.setTextSize(15);
         toggle.setTextColor(t.textPrimary);
-        toggle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        toggle.setTypeface(SANS_MEDIUM);
         toggle.setMinimumHeight(t.dp(DesignTokens.TOUCH_MIN));
         toggle.setSwitchPadding(t.dp(DesignTokens.SPACE_3));
         toggle.setThumbTintList(t.switchThumbTint());
@@ -331,12 +343,70 @@ public final class UiControls {
         return toggle;
     }
 
+    public LinearLayout switchRow(String title, String summary, boolean checked,
+                                  CompoundButton.OnCheckedChangeListener listener) {
+        return switchRow(title, summary, checked, true, listener);
+    }
+
+    public LinearLayout switchRow(String title, String summary, boolean checked, boolean enabled,
+                                  CompoundButton.OnCheckedChangeListener listener) {
+        LinearLayout container = row();
+        pad(container, DesignTokens.SPACE_2, DesignTokens.SPACE_2);
+        container.setMinimumHeight(t.dp(DesignTokens.TOUCH_MIN));
+
+        LinearLayout copy = column();
+        weight(container, copy);
+        copy.addView(text(title, 15, t.textPrimary, 550));
+        if (summary != null && !summary.isEmpty()) {
+            gap(copy, 2);
+            copy.addView(text(summary, 12, t.textSecondary, 400));
+        }
+        gap(container, DesignTokens.SPACE_3);
+
+        Switch toggle = new Switch(t.context);
+        toggle.setText("");
+        toggle.setMinimumWidth(t.dp(DesignTokens.TOUCH_MIN));
+        toggle.setMinimumHeight(t.dp(DesignTokens.TOUCH_MIN));
+        toggle.setThumbTintList(t.switchThumbTint());
+        toggle.setTrackTintList(t.switchTrackTint());
+        toggle.setChecked(checked);
+        toggle.setEnabled(enabled);
+        toggle.setFocusable(false);
+        toggle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        container.addView(toggle, DesignTokens.WRAP, DesignTokens.WRAP);
+
+        Runnable syncDescription = () -> {
+            String state = toggle.isChecked() ? "已开启" : "已关闭";
+            container.setContentDescription(summary == null || summary.isEmpty()
+                    ? title + "，" + state
+                    : title + "，" + summary + "，" + state);
+        };
+        syncDescription.run();
+
+        toggle.setOnCheckedChangeListener((view, isChecked) -> {
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            syncDescription.run();
+            if (listener != null) listener.onCheckedChanged(view, isChecked);
+        });
+
+        container.setBackground(t.ripple(Color.TRANSPARENT, DesignTokens.RADIUS_CONTROL, 0, false));
+        container.setFocusable(true);
+        container.setClickable(true);
+        container.setEnabled(enabled);
+        container.setAlpha(enabled ? 1f : 0.48f);
+        container.setOnClickListener(v -> {
+            if (!toggle.isEnabled()) return;
+            toggle.setChecked(!toggle.isChecked());
+        });
+        return container;
+    }
+
     public CheckBox styledCheckBox(String label, boolean checked, CheckBox.OnCheckedChangeListener listener) {
         CheckBox box = new CheckBox(t.context);
         box.setText(label);
         box.setTextSize(15);
         box.setTextColor(t.textPrimary);
-        box.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        box.setTypeface(SANS_MEDIUM);
         box.setMinimumHeight(t.dp(DesignTokens.TOUCH_MIN));
         box.setButtonTintList(t.checkableTint());
         pad(box, DesignTokens.SPACE_2, DesignTokens.SPACE_1);

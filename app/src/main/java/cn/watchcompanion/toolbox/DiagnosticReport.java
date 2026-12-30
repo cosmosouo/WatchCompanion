@@ -87,23 +87,31 @@ final class DiagnosticReport {
             }
         }), CompanionUi.MATCH, CompanionUi.WRAP);
         ui.gap(sheet.body, DesignTokens.SPACE_2);
-        sheet.body.addView(ui.button(ui.tr("复制诊断日志"), 0, false, () -> {
+        LinearLayout secondaryRow = ui.row();
+        sheet.body.addView(secondaryRow, CompanionUi.MATCH, CompanionUi.WRAP);
+        ui.weight(secondaryRow, ui.button(ui.tr("复制诊断日志"), 0, false, () -> {
             ClipboardManager clipboard = activity.getSystemService(ClipboardManager.class);
             if (clipboard != null) {
                 clipboard.setPrimaryClip(ClipData.newPlainText("WatchCompanion Diagnostics", report));
                 activity.toast(ui.tr("已复制诊断日志到剪贴板"));
             }
-        }), CompanionUi.MATCH, CompanionUi.WRAP);
-        ui.gap(sheet.body, DesignTokens.SPACE_2);
-        sheet.body.addView(ui.controls.ghostButton(ui.tr("清空日志"), R.drawable.ic_close, () -> {
-            clear(activity);
-            sheet.dialog.dismiss();
-            activity.refreshUi();
-            activity.toast(ui.tr("已清空诊断日志"));
-        }), CompanionUi.MATCH, CompanionUi.WRAP);
+        }));
+        ui.gap(secondaryRow, DesignTokens.SPACE_2);
+        ui.weight(secondaryRow, ui.controls.ghostButton(ui.tr("清空日志"), R.drawable.ic_close, () ->
+                ui.modal(ui.tr("清空诊断日志"), ui.tr("将清除本应用记录的所有诊断事件，且无法恢复。"))
+                        .negative(ui.tr("取消"), null)
+                        .positive(ui.tr("确认清空"), () -> {
+                            clear(activity);
+                            sheet.dialog.dismiss();
+                            activity.refreshUi();
+                            activity.toast(ui.tr("已清空诊断日志"));
+                        })
+                        .show()));
         ui.gap(sheet.body, DesignTokens.SPACE_3);
         LinearLayout preview = ui.panel(ui.subtle, ui.border, DesignTokens.SPACE_3, DesignTokens.SPACE_3);
-        preview.addView(ui.mono(report, 12, ui.ink));
+        android.widget.TextView logView = ui.mono(report, 12, ui.ink);
+        logView.setTextIsSelectable(true);
+        preview.addView(logView);
         sheet.body.addView(preview, CompanionUi.MATCH, CompanionUi.WRAP);
         activity.showSheet(sheet, () -> show(activity, ui));
     }

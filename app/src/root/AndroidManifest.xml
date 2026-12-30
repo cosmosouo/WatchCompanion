@@ -8,7 +8,6 @@
         <package android:name="com.android.camera" />
         <package android:name="com.google.android.wearable.app.cn" />
         <package android:name="com.google.android.wearable.app" />
-        <package android:name="com.google.android.gms" />
         <package android:name="com.miui.notes" />
         <package android:name="com.android.calendar" />
         <package android:name="com.android.soundrecorder" />
@@ -28,12 +27,6 @@
         <package android:name="com.samsung.wearable.watchuniteplugin" />
         <package android:name="com.samsung.android.shealthmonitor" />
         <package android:name="com.sec.android.app.clockpackage" />
-        <intent>
-            <action android:name="android.settings.SECURITY_SETTINGS" />
-        </intent>
-        <intent>
-            <action android:name="android.app.action.SET_NEW_PASSWORD" />
-        </intent>
     </queries>
     <application android:description="@string/module_description">
         <receiver android:name="io.github.watchsync.PairingBootReceiver" android:exported="false">

@@ -8,7 +8,6 @@ import android.widget.EditText;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
-import android.widget.Switch;
 import cn.watchcompanion.toolbox.ui.DesignTokens;
 import cn.watchcompanion.toolbox.ui.ThemeConfig;
 import cn.watchcompanion.toolbox.ui.UiOverlays;
@@ -42,7 +41,7 @@ final class SettingsSheet {
         final String keywords;
         final int iconRes;
         final boolean isToggle;
-        final boolean checked;
+        boolean checked;
         final boolean searchOnly;
         final Runnable onClick;
         final android.widget.CompoundButton.OnCheckedChangeListener onToggle;
@@ -101,7 +100,7 @@ final class SettingsSheet {
         Catalog.Store store = Catalog.Store.saved(apps.prefs.getString("catalog.store", ""));
         I18n.Language savedLang = I18n.saved(u.activity);
         String gNet = u.tr("下载与网络");
-        String gInstall = u.tr("安装器");
+        String gInstall = u.tr("下载与安装");
         String gLook = u.tr("外观与语言");
         String gLang = u.tr("语言");
         String gQuick = u.tr("快捷入口");
@@ -131,13 +130,23 @@ final class SettingsSheet {
                 R.drawable.ic_globe,
                 () -> { sheet.dialog.dismiss(); showLanguageSheet(host); }
         ));
-        items.add(SearchItem.searchOnlyLink(
-                gNet,
+        items.add(SearchItem.link(
+                gInstall,
                 u.tr("更新源"),
                 store.label + (store == Catalog.Store.GALAXY && GalaxyStore.Region.saved(u.activity) == GalaxyStore.Region.GLOBAL ? "（国际区）" : ""),
                 "商店 更新源 galaxy samsung 腾讯 应用宝 google play aptoide 国际区 store source",
                 R.drawable.ic_layers,
                 () -> { sheet.dialog.dismiss(); host.openStoreSheet(); }
+        ));
+        items.add(SearchItem.link(
+                gInstall,
+                u.tr("安装器设置"),
+                u.tr(installerMode.labelZh) + " · " + u.tr(InstallerEngine.modeStatus(u.activity, installerMode)),
+                EditionCapabilities.isRootInstallerSupported()
+                        ? "安装器 packageinstaller shizuku dhizuku root 静默 第三方 交接 installer silent"
+                        : "安装器 packageinstaller shizuku dhizuku 静默 第三方 交接 installer silent",
+                R.drawable.ic_shield,
+                () -> { sheet.dialog.dismiss(); host.openInstallerSheet(); }
         ));
         items.add(SearchItem.searchOnlyToggle(
                 gNet,
@@ -150,23 +159,13 @@ final class SettingsSheet {
         items.add(SearchItem.searchOnlyToggle(
                 gNet,
                 "三星商店使用国际区",
-                "通过 2300/countrySearchEx 发现并使用国际区节点",
+                "使用三星应用商店国际区节点查找可用版本",
                 "三星 国际区 global china galaxy region",
                 GalaxyStore.Region.saved(u.activity) == GalaxyStore.Region.GLOBAL,
                 (v, on) -> {
                     GalaxyStore.Region.save(u.activity, on ? GalaxyStore.Region.GLOBAL : GalaxyStore.Region.CHINA);
                     host.onSettingsChanged();
                 }
-        ));
-        items.add(SearchItem.searchOnlyLink(
-                gInstall,
-                u.tr("安装器设置"),
-                u.tr(installerMode.labelZh) + " · " + InstallerEngine.modeStatus(u.activity, installerMode),
-                EditionCapabilities.isRootInstallerSupported()
-                        ? "安装器 packageinstaller shizuku dhizuku root 静默 第三方 交接 installer silent"
-                        : "安装器 packageinstaller shizuku dhizuku 静默 第三方 交接 installer silent",
-                R.drawable.ic_shield,
-                () -> { sheet.dialog.dismiss(); host.openInstallerSheet(); }
         ));
         items.add(SearchItem.searchOnlyLink(
                 gLook,
@@ -306,11 +305,10 @@ final class SettingsSheet {
                     u.insetRule(currentCard, DesignTokens.SPACE_2);
                 }
                 if (item.isToggle) {
-                    LinearLayout rowBox = u.column();
-                    u.controls.pad(rowBox, DesignTokens.SPACE_2, DesignTokens.SPACE_1, DesignTokens.SPACE_2, DesignTokens.SPACE_2);
-                    Switch sw = u.controls.styledSwitch(item.title, item.checked, item.onToggle);
-                    rowBox.addView(sw, CompanionUi.MATCH, CompanionUi.WRAP);
-                    rowBox.addView(u.type(item.summary, 12, u.muted, 400));
+                    LinearLayout rowBox = u.controls.switchRow(item.title, item.summary, item.checked, (view, enabled) -> {
+                        item.checked = enabled;
+                        if (item.onToggle != null) item.onToggle.onCheckedChanged(view, enabled);
+                    });
                     currentCard.addView(rowBox, CompanionUi.MATCH, CompanionUi.WRAP);
                 } else {
                     u.linkRow(currentCard, item.iconRes, item.title, item.summary, item.onClick);

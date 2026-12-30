@@ -32,7 +32,7 @@ final class CompanionUi {
     final I18n.Language language;
     final int paper, surface, elevated, subtle, ink, muted, tertiary, border, borderStrong;
     final int accent, accentSoft, onAccent;
-    final int good, goodSoft, info, infoSoft, warning, warningSoft, danger, dangerSoft, hero, heroLine;
+    final int good, goodSoft, goodBorder, info, infoSoft, warning, warningSoft, warningBorder, danger, dangerSoft, hero, heroLine;
 
     CompanionUi(Activity activity, String appearance) {
         this(activity, ThemeConfig.load(activity).withMode(ThemeConfig.ColorMode.fromKey(appearance)));
@@ -60,9 +60,11 @@ final class CompanionUi {
         this.onAccent = tokens.onAccent;
         this.good = tokens.success;
         this.goodSoft = tokens.successSoft;
+        this.goodBorder = tokens.successBorder;
         this.info = tokens.info;
         this.infoSoft = tokens.infoSoft;
         this.warning = tokens.warning;
+        this.warningBorder = tokens.warningBorder;
         this.warningSoft = tokens.warningSoft;
         this.danger = tokens.danger;
         this.dangerSoft = tokens.dangerSoft;

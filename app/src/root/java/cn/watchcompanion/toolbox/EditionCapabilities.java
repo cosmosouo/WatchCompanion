@@ -5,9 +5,10 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.provider.Settings;
+import android.text.TextUtils;
 import android.view.View;
+import android.widget.CheckBox;
 import android.widget.LinearLayout;
-import android.widget.Switch;
 import android.widget.TextView;
 import cn.watchcompanion.toolbox.ui.DesignTokens;
 import cn.watchcompanion.toolbox.ui.UiChrome;
@@ -317,7 +318,7 @@ final class EditionCapabilities {
             addCameraPermissionActions(activity, camCard, u, cameraAccess, null);
         }
         if (camCat) {
-            addSyncToggle(activity, camCard, u, WatchSyncFacade.KEY_CAMERA_PREVIEW, "蓝牙 H.264 实时取景推流",
+            addSyncToggle(activity, camCard, u, WatchSyncFacade.KEY_CAMERA_PREVIEW, u.tr("蓝牙实时取景预览"),
                     "在手表三星相机控制器上实时预览小米相机取景画面",
                     false, active && watchReady && previewReady);
             addSyncToggle(activity, camCard, u, WatchSyncFacade.KEY_CAMERA_OPEN, "手表远程拉起小米相机",
@@ -357,26 +358,37 @@ final class EditionCapabilities {
     private static LinearLayout startCategoryCard(MainActivity activity, LinearLayout page, CompanionUi u,
                                                   String title, String subtitle, String categoryKey,
                                                   boolean enabled, boolean interactive, String runtimeStatus) {
-        u.section(page, title);
+        u.gap(page, DesignTokens.SPACE_4);
         LinearLayout card = u.controls.surfaceCard(DesignTokens.SPACE_4, DesignTokens.SPACE_3);
         page.addView(card);
-        Switch master = u.controls.styledSwitch("启用" + title, enabled, (v, on) -> {
+        LinearLayout masterRow = u.controls.switchRow(title, subtitle, enabled, interactive || enabled, (view, on) -> {
             if (!WatchSyncFacade.saveSyncSwitch(activity, categoryKey, on)) {
-                activity.toast("保存失败，请确认 LSPosed API 102 模块已激活");
-            } else {
-                activity.toast(on ? ("已启用" + title) : ("已关闭" + title));
+                activity.toast(u.tr("保存失败，请确认 LSPosed 模块已激活"));
             }
             activity.refreshUi();
         });
-        master.setEnabled(interactive || enabled);
-        card.addView(master, CompanionUi.MATCH, CompanionUi.WRAP);
-        card.addView(u.type(subtitle, 12, u.muted, 400));
+        card.addView(masterRow, CompanionUi.MATCH, CompanionUi.WRAP);
         if (runtimeStatus != null && !runtimeStatus.isEmpty()) {
             u.gap(card, DesignTokens.SPACE_2);
-            card.addView(u.controls.statusPill(runtimeStatus, u.info, u.infoSoft),
-                    CompanionUi.WRAP, CompanionUi.WRAP);
+            TextView pill = buildRuntimeStatusPill(u, runtimeStatus);
+            card.addView(pill, CompanionUi.WRAP, CompanionUi.WRAP);
         }
         return card;
+    }
+
+    private static TextView buildRuntimeStatusPill(CompanionUi u, String runtimeStatus) {
+        boolean isError = runtimeStatus.contains("失败") || runtimeStatus.contains("异常")
+                || runtimeStatus.contains("拒绝") || runtimeStatus.contains("未连接");
+        boolean isWarning = !isError && (runtimeStatus.contains("待") || runtimeStatus.contains("暂停")
+                || runtimeStatus.contains("未开启") || runtimeStatus.contains("断开"));
+        boolean isGood = !isError && !isWarning && (runtimeStatus.contains("已同步")
+                || runtimeStatus.contains("已连接") || runtimeStatus.contains("就绪") || runtimeStatus.contains("正常"));
+        int fg = isError ? u.danger : (isWarning ? u.warning : (isGood ? u.good : u.info));
+        int bg = isError ? u.dangerSoft : (isWarning ? u.warningSoft : (isGood ? u.goodSoft : u.infoSoft));
+        TextView pill = u.controls.statusPill(runtimeStatus, fg, bg);
+        pill.setMaxLines(2);
+        pill.setEllipsize(TextUtils.TruncateAt.END);
+        return pill;
     }
 
     private static void showDndRecovery(MainActivity activity, CompanionUi ui, boolean hasAccess) {
@@ -405,21 +417,17 @@ final class EditionCapabilities {
     private static void addSyncToggle(MainActivity activity, LinearLayout card, CompanionUi u,
                                       String key, String title, String summary,
                                       boolean defaultValue, boolean interactive) {
-        u.gap(card, DesignTokens.SPACE_2);
+        u.gap(card, DesignTokens.SPACE_1);
         u.rule(card);
-        u.gap(card, DesignTokens.SPACE_2);
+        u.gap(card, DesignTokens.SPACE_1);
         boolean current = WatchSyncFacade.getRemoteBool(key, defaultValue);
-        Switch sw = u.controls.styledSwitch(title, current, (v, on) -> {
+        LinearLayout row = u.controls.switchRow(title, summary, current, interactive || current, (v, on) -> {
             if (!WatchSyncFacade.saveSyncSwitch(activity, key, on)) {
-                activity.toast("保存失败，请确认 LSPosed API 102 模块已激活");
-            } else {
-                activity.toast(on ? ("已开启「" + title + "」") : ("已关闭「" + title + "」"));
+                activity.toast(u.tr("保存失败，请确认 LSPosed 模块已激活"));
             }
             activity.refreshUi();
         });
-        sw.setEnabled(interactive || current);
-        card.addView(sw, CompanionUi.MATCH, CompanionUi.WRAP);
-        card.addView(u.type(summary, 12, u.muted, 400));
+        card.addView(row, CompanionUi.MATCH, CompanionUi.WRAP);
     }
 
     private static void drawHealthTab(MainActivity activity, LinearLayout page, CompanionUi u) {
@@ -446,13 +454,18 @@ final class EditionCapabilities {
                 () -> launchPackage(activity, "com.mi.health"));
         u.gap(miCard, DesignTokens.SPACE_2);
         TextView connection = u.controls.statusPill("", u.info, u.infoSoft);
+        connection.setVisibility(View.GONE);
         connection.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             private Runnable stop;
             @Override public void onViewAttachedToWindow(View view) {
-                stop = WatchSyncFacade.observeWatchConnection(activity, connection::setText);
+                stop = WatchSyncFacade.observeWatchConnection(activity, text -> {
+                    String label = text == null ? "" : text.trim();
+                    connection.setText(label);
+                    connection.setVisibility(label.isEmpty() ? View.GONE : View.VISIBLE);
+                });
             }
             @Override public void onViewDetachedFromWindow(View view) {
-                stop.run();
+                if (stop != null) stop.run();
             }
         });
         miCard.addView(connection, CompanionUi.WRAP, CompanionUi.WRAP);
@@ -469,12 +482,7 @@ final class EditionCapabilities {
 
         if (bridgeReady && WatchSyncFacade.getRemoteBool(WatchSyncFacade.KEY_XIAOMI_HEALTH_DATA, false)) {
             int mask = WatchSyncFacade.healthMetricMask(activity);
-            addMetricToggle(activity, miCard, u, "步数记录", WatchSyncFacade.METRIC_STEPS, mask);
-            addMetricToggle(activity, miCard, u, "心率记录", WatchSyncFacade.METRIC_HEART_RATE, mask);
-            addMetricToggle(activity, miCard, u, "睡眠分期", WatchSyncFacade.METRIC_SLEEP, mask);
-            addMetricToggle(activity, miCard, u, "血氧饱和度", WatchSyncFacade.METRIC_OXYGEN, mask);
-            addMetricToggle(activity, miCard, u, "运动消耗（仅锻炼记录）", WatchSyncFacade.METRIC_CALORIES, mask);
-            addMetricToggle(activity, miCard, u, "运动锻炼记录", WatchSyncFacade.METRIC_EXERCISE, mask);
+            addHealthMetricGrid(activity, miCard, u, mask);
             u.gap(miCard, DesignTokens.SPACE_2);
             addSyncStatus(miCard, u, WatchSyncFacade.healthSyncStatus(activity));
         }
@@ -541,8 +549,8 @@ final class EditionCapabilities {
         addSyncToggle(activity, shCard, u, WatchSyncFacade.KEY_SHEALTH_QUARTERLY_RECAP, "解锁季度健康回顾",
                 sHealthReady ? "强制展示三星健康季度趋势分析与回顾报告" : shUnavailable,
                 false, active && sHealthReady);
-        addSyncToggle(activity, shCard, u, WatchSyncFacade.KEY_SHEALTH_PHONE_UNLOCKS, "手机端高阶功能解锁（AI 餐食 / OCR / PHR）",
-                sHealthReady ? "解锁 AI 拍照识餐估算热量、药品 OCR 扫描与健康档案功能" : shUnavailable,
+        addSyncToggle(activity, shCard, u, WatchSyncFacade.KEY_SHEALTH_PHONE_UNLOCKS, "手机端高阶功能解锁（AI 识餐 / 药品扫描 / 健康档案）",
+                sHealthReady ? "解锁 AI 拍照识餐估算热量、药品包装扫描与个人健康档案功能" : shUnavailable,
                 false, active && sHealthReady);
 
         boolean hsTrusted = WatchSyncFacade.isPackageTrusted(activity, "com.samsung.android.swsportplugin");
@@ -555,48 +563,22 @@ final class EditionCapabilities {
         if (sHealthInstalled) {
             u.gap(shCard, DesignTokens.SPACE_3);
             shCard.addView(u.button("重启三星健康立即生效", R.drawable.ic_update, true, () -> {
-                activity.toast("正在通过 Root 重启三星健康…");
-                WatchSyncFacade.restartSamsungHealth(activity, ok -> {
-                    if (ok) {
-                        activity.toast("已重启三星健康");
-                    } else {
-                        activity.toast("Root 强停失败，请手动强行停止三星健康");
-                        activity.openAppDetails(Catalog.HEALTH);
-                    }
-                });
+                u.modal(u.tr("重启三星健康？"), u.tr("将通过 Root 强制停止并重新启动三星健康，以便新配置立即生效。"))
+                        .negative(u.tr("取消"), null)
+                        .positive(u.tr("确认重启"), () -> {
+                            activity.toast(u.tr("正在通过 Root 重启三星健康…"));
+                            WatchSyncFacade.restartSamsungHealth(activity, ok -> {
+                                if (ok) {
+                                    activity.toast(u.tr("已重启三星健康"));
+                                } else {
+                                    activity.toast(u.tr("Root 强停失败，请手动强行停止三星健康"));
+                                    activity.openAppDetails(Catalog.HEALTH);
+                                }
+                            });
+                        })
+                        .show();
             }), CompanionUi.MATCH, CompanionUi.WRAP);
         }
-
-        // 3. 手机安全与延长解锁（阶段 4）
-        u.section(page, "手机安全与延长解锁");
-        LinearLayout secCard = u.controls.surfaceCard(DesignTokens.SPACE_4, DesignTokens.SPACE_3);
-        page.addView(secCard);
-        boolean canExtend = WatchSyncFacade.canOpenExtendUnlock(activity);
-        boolean hasGmsEntry = WatchSyncFacade.hasExtendUnlockGoogleEntry(activity);
-        boolean sysUiScoped = WatchSyncFacade.isExtendUnlockSystemUiScoped();
-        boolean lockSet = WatchSyncFacade.isScreenLockSet(activity);
-        String extendSummary = canExtend && !lockSet
-                ? "需先设置手机锁屏密码后才能配置蓝牙手表信任解锁"
-                : (!hasGmsEntry ? "当前设备未检测到 Google Play 服务 Extend Unlock 入口"
-                : (!sysUiScoped ? "点击可通过 Root 唤起；需勾选 LSPosed「系统界面」并重启以维持锁屏解锁状态"
-                : "将 Galaxy Watch 添加为可信设备，靠近手机时保持解锁"));
-        u.linkRow(secCard, R.drawable.ic_shield, "打开 Extend Unlock（可信设备解锁）",
-                extendSummary, () -> {
-                    if (canExtend && !lockSet) {
-                        if (!WatchSyncFacade.openScreenLockSettings(activity)) {
-                            activity.alert("请先设置锁屏密码", "打开系统安全设置配置锁屏密码后，再启用 Extend Unlock。");
-                        }
-                        return;
-                    }
-                    WatchSyncFacade.openExtendUnlockAsync(activity, ok -> {
-                        if (!ok) {
-                            activity.alert("无法打开 Extend Unlock",
-                                    hasGmsEntry
-                                            ? "请确认已授予 Root 权限，或在 LSPosed 勾选「系统界面（com.android.systemui）」并重启系统界面后再试。"
-                                            : "未检测到可用的 Google Play Services Extend Unlock 入口。");
-                        }
-                    });
-                });
     }
 
     private static void addSyncStatus(LinearLayout card, CompanionUi ui, WatchSyncFacade.SyncStatus status) {
@@ -610,17 +592,51 @@ final class EditionCapabilities {
         card.addView(pill, CompanionUi.WRAP, CompanionUi.WRAP);
     }
 
-    private static void addMetricToggle(MainActivity activity, LinearLayout card, CompanionUi u,
-                                        String title, int metricBit, int currentMask) {
-        u.gap(card, DesignTokens.SPACE_1);
+    private static void addHealthMetricGrid(MainActivity activity, LinearLayout card, CompanionUi u, int currentMask) {
+        String[] labels = {"步数记录", "心率记录", "睡眠分期", "血氧饱和度", "运动消耗", "运动锻炼"};
+        int[] bits = {
+                WatchSyncFacade.METRIC_STEPS,
+                WatchSyncFacade.METRIC_HEART_RATE,
+                WatchSyncFacade.METRIC_SLEEP,
+                WatchSyncFacade.METRIC_OXYGEN,
+                WatchSyncFacade.METRIC_CALORIES,
+                WatchSyncFacade.METRIC_EXERCISE
+        };
+        int selectedCount = 0;
+        for (int bit : bits) {
+            if ((currentMask & bit) != 0) selectedCount++;
+        }
+        u.gap(card, DesignTokens.SPACE_2);
+        LinearLayout gridBox = u.controls.card(u.subtle, 0, DesignTokens.SPACE_3, DesignTokens.SPACE_2);
+        card.addView(gridBox, CompanionUi.MATCH, CompanionUi.WRAP);
+        LinearLayout headerRow = u.row();
+        gridBox.addView(headerRow, CompanionUi.MATCH, CompanionUi.WRAP);
+        u.weight(headerRow, u.type(u.tr("同步指标"), 12, u.muted, 600));
+        headerRow.addView(u.controls.statusPill("已选 " + selectedCount + "/" + bits.length + " 项", u.accent, u.accentSoft),
+                CompanionUi.WRAP, CompanionUi.WRAP);
+        u.gap(gridBox, DesignTokens.SPACE_1);
+        for (int index = 0; index < bits.length; index += 2) {
+            LinearLayout row = u.row();
+            gridBox.addView(row, CompanionUi.MATCH, CompanionUi.WRAP);
+            addMetricCell(activity, row, u, labels[index], bits[index], currentMask);
+            if (index + 1 < bits.length) {
+                u.gap(row, DesignTokens.SPACE_1);
+                addMetricCell(activity, row, u, labels[index + 1], bits[index + 1], currentMask);
+            }
+        }
+    }
+
+    private static void addMetricCell(MainActivity activity, LinearLayout row, CompanionUi u,
+                                      String title, int metricBit, int currentMask) {
         boolean checked = (currentMask & metricBit) != 0;
-        Switch sw = u.controls.styledSwitch("  · " + title, checked, (v, on) -> {
+        CheckBox box = u.controls.styledCheckBox(title, checked, (view, on) -> {
             if (!WatchSyncFacade.toggleHealthMetric(activity, metricBit, on)) {
-                activity.toast("保存指标配置失败");
+                activity.toast(u.tr("保存指标配置失败"));
             }
             activity.refreshUi();
         });
-        card.addView(sw, CompanionUi.MATCH, CompanionUi.WRAP);
+        u.pad(box, DesignTokens.SPACE_1, DesignTokens.SPACE_1);
+        u.weight(row, box);
     }
 
     private static void showRegionPickerSheet(MainActivity activity, CompanionUi u) {
@@ -706,55 +722,48 @@ final class EditionCapabilities {
 
         u.gap(pairingCard, DesignTokens.SPACE_3);
         u.rule(pairingCard);
-        u.gap(pairingCard, DesignTokens.SPACE_2);
-        Switch bootSwitch = u.controls.styledSwitch("开机自动重新应用保活与通知重绑",
+        LinearLayout bootRow = u.controls.switchRow(
+                "开机自动重新应用保活与通知重绑",
+                "重启手机后自动恢复已纳管组件的后台保活与通知使用权。",
                 WatchSyncFacade.isReapplyAtBoot(),
                 (v, on) -> {
                     WatchSyncFacade.setReapplyAtBoot(activity, on);
                     activity.refreshUi();
                 });
-        pairingCard.addView(bootSwitch, CompanionUi.MATCH, CompanionUi.WRAP);
+        pairingCard.addView(bootRow, CompanionUi.MATCH, CompanionUi.WRAP);
 
         boolean moduleActive = WatchSyncFacade.isModuleActive();
-        u.gap(pairingCard, DesignTokens.SPACE_2);
         u.rule(pairingCard);
-        u.gap(pairingCard, DesignTokens.SPACE_2);
-        Switch regionSwitch = u.controls.styledSwitch(u.tr("手表地区配对修复"),
+        LinearLayout regionRow = u.controls.switchRow(
+                u.tr("手表地区配对修复"),
+                "绕过国行 SIM 卡与国际区三星账号在拉取表款插件时的 2005/2006 地区冲突报错。",
                 WatchSyncFacade.isWearableSimPatchEnabled(),
+                moduleActive,
                 (v, on) -> {
                     if (!WatchSyncFacade.setWearableSimPatchEnabled(on)) {
-                        activity.toast("请先在 LSPosed（API 102）中启用星表互联 Root 模块");
+                        activity.toast(u.tr("请先在 LSPosed 中启用星表互联 Root 模块"));
                         activity.refreshUi();
-                        return;
                     }
-                    activity.toast(on ? "已开启地区配对修复（重开三星智能穿戴生效）" : "已关闭地区配对修复");
                 });
-        regionSwitch.setEnabled(moduleActive);
-        pairingCard.addView(regionSwitch, CompanionUi.MATCH, CompanionUi.WRAP);
-        pairingCard.addView(u.type("绕过国行 SIM 卡与国际区三星账号在拉取表款插件时的 2005/2006 地区冲突报错。", 12, u.muted, 400));
+        pairingCard.addView(regionRow, CompanionUi.MATCH, CompanionUi.WRAP);
 
         if (KeepAliveEngine.isXiaomiOrHyperOs(activity)) {
-            u.gap(pairingCard, DesignTokens.SPACE_2);
             u.rule(pairingCard);
-            u.gap(pairingCard, DesignTokens.SPACE_2);
             boolean pkSupported = WatchSyncFacade.isPowerKeeperHookSupported(activity);
-            Switch pkSwitch = u.controls.styledSwitch("PowerKeeper 原生无限制 Hook",
-                    WatchSyncFacade.isNativePowerKeeperEnabled(),
-                    (v, on) -> {
-                        if (!WatchSyncFacade.setNativePowerKeeperEnabled(on)) {
-                            activity.toast("请先在 LSPosed（API 102）中启用星表互联 Root 模块");
-                            activity.refreshUi();
-                            return;
-                        }
-                        activity.toast(on ? "已开启 PowerKeeper 原生无限制策略" : "已关闭 PowerKeeper Hook");
-                    });
-            pkSwitch.setEnabled(moduleActive && pkSupported);
-            pairingCard.addView(pkSwitch, CompanionUi.MATCH, CompanionUi.WRAP);
-            pairingCard.addView(u.type(
+            LinearLayout pkRow = u.controls.switchRow(
+                    "PowerKeeper 原生无限制策略",
                     pkSupported
                             ? "在电量与性能模块内为已纳管组件扩展默认无限制策略，防止系统升级或重启回弹。"
-                            : "当前电量与性能版本与 Hook 签名/版本号不匹配，可改用下方 HyperOS Root 直接写入。",
-                    12, u.muted, 400));
+                            : "当前电量与性能版本与兼容补丁不匹配，可改用下方 HyperOS Root 直接写入。",
+                    WatchSyncFacade.isNativePowerKeeperEnabled(),
+                    moduleActive && pkSupported,
+                    (v, on) -> {
+                        if (!WatchSyncFacade.setNativePowerKeeperEnabled(on)) {
+                            activity.toast(u.tr("请先在 LSPosed 中启用星表互联 Root 模块"));
+                            activity.refreshUi();
+                        }
+                    });
+            pairingCard.addView(pkRow, CompanionUi.MATCH, CompanionUi.WRAP);
         }
 
         u.gap(pairingCard, DesignTokens.SPACE_3);
@@ -785,7 +794,7 @@ final class EditionCapabilities {
         box.addView(u.type(
                 active
                         ? "已连接 LSPosed 服务，当前作用域覆盖 " + scopeCount + " 个目标应用。"
-                        : "请在 LSPosed（需 API 102+）中启用「星表互联 Root」并保持默认推荐作用域后重启目标应用。",
+                        : "请在 LSPosed 中启用「星表互联 Root」并保持默认推荐作用域后重启目标应用。",
                 13, u.muted, 400));
     }
 
@@ -851,7 +860,7 @@ final class EditionCapabilities {
         u.gap(stepsCard, DesignTokens.SPACE_3);
         addGuideStep(stepsCard, u,
                 "3. 开启蓝牙预览并开始使用",
-                "配对完成后在「系统联动 → 手表相机控制」开启「蓝牙 H.264 实时取景推流」，解锁手机并将小米相机保持在前台拍照模式，即可在手表上打开「相机控制器」使用。");
+                "配对完成后在「系统联动 → 手表相机控制」开启「蓝牙实时取景预览」，解锁手机并将小米相机保持在前台拍照模式，即可在手表上打开「相机控制器」使用。");
         u.gap(stepsCard, DesignTokens.SPACE_3);
         u.rule(stepsCard);
         u.gap(stepsCard, DesignTokens.SPACE_1);

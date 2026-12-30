@@ -18,7 +18,6 @@ final class Config {
     static final String SHM = "com.samsung.android.shealthmonitor";
     static final String SAMSUNG_HEALTH = "com.sec.android.app.shealth";
     static final String HEALTH_SERVICE = "com.samsung.android.swsportplugin";
-    static final String SYSTEM_UI = "com.android.systemui";
     static final String XIAOMI_HEALTH = "com.mi.health";
     static final String XIAOMI_HEALTH_KIT = "com.xiaomi.healthkit";
     static final String XIAOMI_BLUETOOTH = "com.xiaomi.bluetooth";
@@ -65,7 +64,6 @@ final class Config {
     static final String HEALTH_SERVICE_COMPAT = "health_service_compat";
     static final String CAMERA_OPEN = "camera_open";
     static final String CAMERA_PREVIEW = "camera_preview";
-    static final String EXTEND_UNLOCK = "extend_unlock";
     static final String SAMSUNG_SIGNER = "34df0e7a9f1cf1892e45c056b4973cd81ccf148a4050d11aea4ac5a65f900a42";
     static final String SAMSUNG_HEALTH_SIGNER = "b9a42dd5fc4e054889ae4127a6274cec64e75c41733d42f5991e7019f9ea5caf";
     static final String HEALTH_SERVICE_SIGNER = "4a6fccda080b3057dc3f98641d00f4f7e268f2f2d95cd77d9a034276aa3d192a";

@@ -73,10 +73,12 @@ public final class DesignTokens {
     // Semantic States
     public final int success;
     public final int successSoft;
+    public final int successBorder;
     public final int info;
     public final int infoSoft;
     public final int warning;
     public final int warningSoft;
+    public final int warningBorder;
     public final int danger;
     public final int dangerSoft;
 
@@ -117,10 +119,12 @@ public final class DesignTokens {
 
         this.success = tone(0xFF1E6B4F, 0xFF6FD3A6);
         this.successSoft = tone(0xFFE6F3ED, 0xFF182E26);
+        this.successBorder = tone(0xFF8CC5AD, 0xFF2F5E4D);
         this.info = tone(0xFF265D8C, 0xFF82B8EB);
         this.infoSoft = tone(0xFFE6EFF7, 0xFF1A2A3D);
         this.warning = tone(0xFF9A4A1C, 0xFFE8A47C);
         this.warningSoft = tone(0xFFF9EDE5, 0xFF30221A);
+        this.warningBorder = tone(0xFFE0B496, 0xFF5D4030);
         this.danger = tone(0xFFB33A3A, 0xFFEE8B8B);
         this.dangerSoft = tone(0xFFFBEAEA, 0xFF331E21);
 

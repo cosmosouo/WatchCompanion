@@ -592,6 +592,7 @@ public class TroveFeaturesTest {
         assertTrue(text.contains("测试导出"));
         assertEquals(BuildConfig.IS_ROOT_EDITION, text.contains("module_active="));
         click(dialog(), "清空日志");
+        click(dialog(), "确认清空");
         assertFalse(DiagnosticReport.text(activity).contains("测试导出"));
     }
 
@@ -606,8 +607,8 @@ public class TroveFeaturesTest {
         assertNotNull(find(settingsView, "流量下载提醒"));
         assertNotNull(find(settingsView, "仅非计费网络下载"));
         assertNotNull(find(settingsView, "应用语言"));
-        assertNull(find(settingsView, "更新源"));
-        assertNull(find(settingsView, "安装器设置"));
+        assertNotNull(find(settingsView, "更新源"));
+        assertNotNull(find(settingsView, "安装器设置"));
         assertNull(find(settingsView, "主题自定义"));
         assertNull(find(settingsView, "首次配对手表"));
 

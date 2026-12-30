@@ -6,12 +6,15 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.ImageButton;
 import android.widget.RadioButton;
+import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 import java.io.File;
@@ -43,6 +46,52 @@ public class UiQualityAuditTest {
         GooglePlayDownloadsTest.Play.reset();
         prefs = RuntimeEnvironment.getApplication().getSharedPreferences("watch", 0);
         prefs.edit().clear().commit();
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-xxhdpi")
+    public void sheetBodyScrollsWithoutDismissingAndHeaderStillCloses() {
+        ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup();
+        try {
+            MainActivity activity = controller.get();
+            layoutAt(activity, 390, 844);
+            CompanionUi ui = new CompanionUi(activity, "light");
+            var sheet = ui.sheet("应用详情");
+            View details = new View(activity);
+            details.setClickable(true);
+            sheet.body.addView(details, ViewGroup.LayoutParams.MATCH_PARENT, ui.tokens.dp(1500));
+            sheet.show();
+            View decor = sheet.dialog.getWindow().getDecorView();
+            layoutView(decor, ui.tokens.dp(390), ui.tokens.dp(620));
+            ScrollView viewport = (ScrollView) sheet.body.getParent();
+            assertTrue(viewport.canScrollVertically(1));
+            swipe(viewport, ui.tokens.dp(360), ui.tokens.dp(100));
+            assertTrue(sheet.scrollY() > 0);
+            viewport.scrollTo(0, ui.tokens.dp(40));
+            swipe(viewport, ui.tokens.dp(100), ui.tokens.dp(360));
+            assertEquals(0, sheet.scrollY());
+            assertTrue(sheet.dialog.isShowing());
+            swipe(viewport, ui.tokens.dp(100), ui.tokens.dp(360));
+            assertTrue(sheet.dialog.isShowing());
+            View header = (View) find(decor, "应用详情").getParent();
+            swipe(header, ui.tokens.dp(12), ui.tokens.dp(112));
+            assertFalse(sheet.dialog.isShowing());
+        } finally {
+            controller.pause().stop().destroy();
+        }
+    }
+
+    private static void swipe(View target, int startY, int endY) {
+        long start = SystemClock.uptimeMillis();
+        for (int step = 0; step <= 9; step++) {
+            int action = step == 0 ? MotionEvent.ACTION_DOWN
+                    : step == 9 ? MotionEvent.ACTION_UP : MotionEvent.ACTION_MOVE;
+            float position = startY + (endY - startY) * Math.min(step, 8) / 8f;
+            MotionEvent event = MotionEvent.obtain(start, start + step * 40L, action,
+                    target.getWidth() / 2f, position, 0);
+            target.dispatchTouchEvent(event);
+            event.recycle();
+        }
     }
 
     @Test

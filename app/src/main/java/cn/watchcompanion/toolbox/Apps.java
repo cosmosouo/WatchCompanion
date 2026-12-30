@@ -14,15 +14,34 @@ final class Apps {
     final Context context;
     final PackageManager pm;
     final SharedPreferences prefs;
+    private Map<String, PackageInfo> renderInstalledCache;
+    private List<String> renderIdsCache;
     Apps(Context c) { context=c; pm=c.getPackageManager(); prefs=c.getSharedPreferences("watch",Context.MODE_PRIVATE); }
+    void beginRenderCache() {
+        renderInstalledCache = new HashMap<>();
+        renderIdsCache = null;
+    }
+    void endRenderCache() {
+        renderInstalledCache = null;
+        renderIdsCache = null;
+    }
     PackageInfo installed(String id) {
-        try { return pm.getPackageInfo(id,INFO); } catch(PackageManager.NameNotFoundException e) { return null; }
+        if (renderInstalledCache != null && renderInstalledCache.containsKey(id)) {
+            return renderInstalledCache.get(id);
+        }
+        PackageInfo info;
+        try { info = pm.getPackageInfo(id, INFO); } catch(PackageManager.NameNotFoundException e) { info = null; }
+        if (renderInstalledCache != null) renderInstalledCache.put(id, info);
+        return info;
     }
     List<String> ids() {
+        if (renderIdsCache != null) return renderIdsCache;
         Set<String> plugins=new TreeSet<>();
         // Package visibility is restricted to our manifest queries on Android 11+.
         for(PackageInfo p:pm.getInstalledPackages(0)) if(Catalog.plugin(p.packageName)) plugins.add(p.packageName);
-        List<String> result=new ArrayList<>(Catalog.REQUIRED); result.addAll(Catalog.OPTIONAL); result.addAll(plugins); return result;
+        List<String> result=new ArrayList<>(Catalog.REQUIRED); result.addAll(Catalog.OPTIONAL); result.addAll(plugins);
+        if (renderInstalledCache != null) renderIdsCache = result;
+        return result;
     }
     String title(String id) {
         if(!Catalog.plugin(id)) return Catalog.title(id);

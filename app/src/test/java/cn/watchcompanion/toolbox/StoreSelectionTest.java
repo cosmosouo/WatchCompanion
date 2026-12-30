@@ -63,6 +63,25 @@ public class StoreSelectionTest {
         while (!v.isClickable()) v = (View)v.getParent();
         assertTrue(v.isEnabled()); v.performClick(); shadowOf(Looper.getMainLooper()).idle();
     }
+    private Switch findRowSwitch(View parent, String label) {
+        View v = find(parent, label);
+        assertNotNull(label, v);
+        if (v instanceof Switch) return (Switch) v;
+        while (v != null && !v.isClickable()) v = (View) v.getParent();
+        assertNotNull(v);
+        return findFirstSwitch(v);
+    }
+    private Switch findFirstSwitch(View v) {
+        if (v instanceof Switch) return (Switch) v;
+        if (v instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) v;
+            for (int index = 0; index < group.getChildCount(); index++) {
+                Switch match = findFirstSwitch(group.getChildAt(index));
+                if (match != null) return match;
+            }
+        }
+        return null;
+    }
     private void select(String label) { click(root(), "更新源"); click(dialog(), label); }
     private void playPage(String id) {
         GooglePlayDownloadsTest.Play.available.add(id);
@@ -158,7 +177,7 @@ public class StoreSelectionTest {
         String plugin = "com.samsung.wearable.watchuniteplugin";
         installStub(plugin, "Watch Manager"); installStub(Catalog.OS, "Wear OS"); launch(); click(root(), "权限设置");
         click(root(), "首次配对手表"); assertNotNull(find(dialog(), "打开三星智能穿戴"));
-        click(dialog(), "遇到“无法设置您的手表”"); assertNotNull(find(dialog(), "重新打开三星智能穿戴"));
+        click(dialog(), "遇到「无法设置您的手表」"); assertNotNull(find(dialog(), "重新打开三星智能穿戴"));
         click(dialog(), "打开蓝牙设置"); assertEquals(Settings.ACTION_BLUETOOTH_SETTINGS, shadowOf(activity).getNextStartedActivity().getAction());
         controller.pause().resume(); click(dialog(), "Wear OS by Google 谷歌");
         assertEquals("package:" + Catalog.OS, shadowOf(activity).getNextStartedActivity().getDataString());
@@ -174,7 +193,7 @@ public class StoreSelectionTest {
         assertNotNull(find(root(), "必装"));  // A phone without Health is sent to downloads.
     }
     @Test public void extraPermissionsAreOptInAndRestrictedToDeclaredPairingPermissions() {
-        launch(); click(root(), "权限设置"); assertFalse(((Switch)find(root(), "电话状态与通讯录")).isChecked());
+        launch(); click(root(), "权限设置"); assertFalse(findRowSwitch(root(), "电话状态与通讯录").isChecked());
         click(root(), "电话状态与通讯录"); assertTrue(prefs.getBoolean("calls", false));
         String[] manifest = {PermissionRules.PHONE, PermissionRules.SENSORS, PermissionRules.FINE, PermissionRules.MOTION, "android.permission.CAMERA"};
         assertTrue(PermissionRules.requested(Catalog.WEAR, 35, 34, manifest, EnumSet.noneOf(PermissionRules.Extra.class)).isEmpty());
@@ -190,7 +209,7 @@ public class StoreSelectionTest {
         assertEquals(GalaxyStore.Region.CHINA, GalaxyStore.Region.saved(activity));
         assertNotNull(find(root(), "三星 Galaxy Store"));
         click(root(), "更新源");
-        Switch globalSwitch = (Switch)find(dialog(), "三星商店使用国际区");
+        Switch globalSwitch = findRowSwitch(dialog(), "三星商店使用国际区");
         assertNotNull(globalSwitch);
         assertFalse(globalSwitch.isChecked());
         click(dialog(), "三星商店使用国际区");

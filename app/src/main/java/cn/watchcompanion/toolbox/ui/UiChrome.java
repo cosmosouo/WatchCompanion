@@ -12,9 +12,11 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.animation.DecelerateInterpolator;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import cn.watchcompanion.toolbox.R;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -25,9 +27,13 @@ public final class UiChrome {
     @SuppressWarnings("deprecation")
     public static void applySystemBars(Window window, DesignTokens t) {
         if (window == null) return;
-        window.setStatusBarColor(t.bgCanvas);
-        window.setNavigationBarColor(t.bgCanvas);
         View decor = window.getDecorView();
+        if (Build.VERSION.SDK_INT >= 35) {
+            decor.setBackgroundColor(t.bgCanvas);
+        } else {
+            window.setStatusBarColor(t.bgCanvas);
+            window.setNavigationBarColor(t.bgCanvas);
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             WindowInsetsController controller = window.getInsetsController();
             if (controller != null) {
@@ -125,7 +131,24 @@ public final class UiChrome {
         private final DesignTokens t;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final int count;
+        private final List<TabHolder> holders = new ArrayList<>();
         private float position;
+        private int activeIndex;
+        private ValueAnimator indicatorAnimator;
+
+        private static final class TabHolder {
+            final LinearLayout container;
+            final ImageView icon;
+            final TextView label;
+            final int iconRes;
+
+            TabHolder(LinearLayout container, ImageView icon, TextView label, int iconRes) {
+                this.container = container;
+                this.icon = icon;
+                this.label = label;
+                this.iconRes = iconRes;
+            }
+        }
 
         public FloatingTabDock(UiControls c, boolean access, int previous, Runnable updates, Runnable permissions) {
             this(c, "应用更新", "权限设置", access, previous, updates, permissions);
@@ -143,26 +166,71 @@ public final class UiChrome {
             super(c.t.context);
             this.t = c.t;
             this.count = Math.max(1, tabs.size());
+            this.activeIndex = Math.max(0, Math.min(activeIndex, count - 1));
             setBackground(t.shape(t.bgSurface, DesignTokens.RADIUS_DOCK, t.borderHairline));
             c.pad(this, DesignTokens.SPACE_1, DesignTokens.SPACE_1);
             boolean compact = tabs.size() > 2;
             for (int i = 0; i < tabs.size(); i++) {
                 TabItem item = tabs.get(i);
-                addTab(c, item.label, item.iconRes, i == activeIndex, compact, item.onClick);
+                addTab(c, item.label, item.iconRes, i == this.activeIndex, compact, item.onClick);
             }
-            float end = Math.max(0, Math.min(activeIndex, count - 1));
+            float end = this.activeIndex;
             position = end;
             if (previous >= 0 && previous != (int) end && ValueAnimator.areAnimatorsEnabled()) {
                 position = Math.max(0, Math.min(previous, count - 1));
-                ValueAnimator animator = ValueAnimator.ofFloat(position, end);
-                animator.setDuration(190);
-                animator.setInterpolator(new DecelerateInterpolator());
-                animator.addUpdateListener(anim -> {
-                    position = (float) anim.getAnimatedValue();
-                    invalidate();
-                });
-                animator.start();
+                animateIndicatorTo(end);
             }
+        }
+
+        public void setActiveIndex(int index, boolean animate) {
+            int clamped = Math.max(0, Math.min(index, count - 1));
+            if (clamped == activeIndex) return;
+            activeIndex = clamped;
+            for (int i = 0; i < holders.size(); i++) {
+                TabHolder holder = holders.get(i);
+                boolean active = i == activeIndex;
+                int color = active ? t.accent : t.textSecondary;
+                holder.container.setSelected(active);
+                if (holder.icon.getDrawable() != null) {
+                    holder.icon.getDrawable().setTint(color);
+                }
+                holder.label.setTextColor(color);
+                holder.label.setTypeface(android.graphics.Typeface.create(
+                        android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL),
+                        active ? 650 : 500, false));
+            }
+            if (animate && ValueAnimator.areAnimatorsEnabled()) {
+                animateIndicatorTo(activeIndex);
+            } else {
+                cancelIndicatorAnimation();
+                position = activeIndex;
+                invalidate();
+            }
+        }
+
+        private void animateIndicatorTo(float target) {
+            cancelIndicatorAnimation();
+            indicatorAnimator = ValueAnimator.ofFloat(position, target);
+            indicatorAnimator.setDuration(190);
+            indicatorAnimator.setInterpolator(new DecelerateInterpolator());
+            indicatorAnimator.addUpdateListener(anim -> {
+                position = (float) anim.getAnimatedValue();
+                invalidate();
+            });
+            indicatorAnimator.start();
+        }
+
+        private void cancelIndicatorAnimation() {
+            if (indicatorAnimator != null) {
+                indicatorAnimator.cancel();
+                indicatorAnimator = null;
+            }
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            cancelIndicatorAnimation();
+            super.onDetachedFromWindow();
         }
 
         private void addTab(UiControls c, String title, int iconRes, boolean active, boolean compact, Runnable action) {
@@ -175,7 +243,8 @@ public final class UiChrome {
             }
             tab.setMinimumHeight(t.dp(DesignTokens.TOUCH_MIN));
             int color = active ? t.accent : t.textSecondary;
-            tab.addView(c.icon(iconRes, 18, color), t.dp(18), t.dp(18));
+            ImageView iconView = c.icon(iconRes, 18, color);
+            tab.addView(iconView, t.dp(18), t.dp(18));
             c.gap(tab, compact ? 2 : DesignTokens.SPACE_2);
             TextView label = c.text(title, compact ? 11 : 14, color, active ? 650 : 500);
             label.setSingleLine(true);
@@ -186,6 +255,7 @@ public final class UiChrome {
             tab.setSelected(active);
             c.makeTappable(tab, Color.TRANSPARENT, DesignTokens.RADIUS_TAB_PILL, 0, false, false, action);
             c.weight(this, tab);
+            holders.add(new TabHolder(tab, iconView, label, iconRes));
         }
 
         @Override

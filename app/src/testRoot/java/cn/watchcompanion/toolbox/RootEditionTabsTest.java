@@ -161,7 +161,12 @@ public class RootEditionTabsTest {
         assertTrue("Health tab should show Xiaomi Health fusion", healthTexts.contains("小米运动健康融合"));
         assertTrue("Health tab should show Samsung Health tweaks", healthTexts.contains("三星健康深度增强与 SHM"));
         assertTrue("Health tab should show SHM compat", healthTexts.contains("Samsung Health Monitor 兼容"));
-        assertTrue("Health tab should show Extend Unlock", healthTexts.contains("手机安全与延长解锁"));
+
+        for (String text : List.of(syncTexts, healthTexts)) {
+            assertFalse(text.contains("延长解锁"));
+            assertFalse(text.contains("Extend Unlock"));
+            assertFalse(text.contains("手表状态诊断"));
+        }
 
         activity.switchToTab(3);
         shadowOf(Looper.getMainLooper()).idle();

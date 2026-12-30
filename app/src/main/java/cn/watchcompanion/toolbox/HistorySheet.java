@@ -126,13 +126,39 @@ final class HistorySheet {
     }
 
     private void redraw() {
-        int scrollY = current == null ? 0 : current.scrollY();
-        if (current != null && current.dialog.isShowing()) current.dialog.dismiss();
         CompanionUi u = host.ui();
-        UiOverlays.BottomSheet sheet = u.sheet(host.apps().title(id) + " · " + u.tr("历史版本回退"));
+        boolean reuse = current != null && current.dialog.isShowing();
+        UiOverlays.BottomSheet sheet = reuse
+                ? current
+                : u.sheet(u.tr(host.apps().title(id)) + " · " + u.tr("历史版本回退"));
         current = sheet;
-        sheet.restoreScrollY(scrollY);
+        if (reuse) {
+            sheet.refreshTheme(u.controls);
+            sheet.setTitle(u.tr(host.apps().title(id)) + " · " + u.tr("历史版本回退"));
+            sheet.clearBody();
+        }
+        populateBody(sheet, u);
+        if (!reuse) {
+            host.showSheet(sheet, () -> {
+                current = null;
+                redraw();
+            });
+        }
+    }
 
+    private void switchSource(HistoryCatalog.Source option) {
+        HistoryCatalog.Source resolved = option.forPackage(id);
+        if (resolved == option) HistoryCatalog.Source.save(host.ui().activity, resolved);
+        this.source = resolved;
+        this.usingFallback = false;
+        this.accumulated.clear();
+        this.nextOffset = 0;
+        this.loading = false;
+        this.errorMessage = null;
+        loadNext();
+    }
+
+    private void populateBody(UiOverlays.BottomSheet sheet, CompanionUi u) {
         // Top source switcher segmented row
         LinearLayout switcher = u.column();
         switcher.setBackground(u.shape(u.subtle, DesignTokens.RADIUS_CONTROL, u.border));
@@ -155,11 +181,11 @@ final class HistorySheet {
             u.controls.makeTappable(chip, active ? u.surface : Color.TRANSPARENT, DesignTokens.RADIUS_BADGE,
                     active ? u.border : 0, false, false, () -> {
                         if (!sheet.dialog.isShowing() || (active && (loading || usingFallback))) return;
-                        sheet.dialog.dismiss();
                         if (option == HistoryCatalog.Source.APKMIRROR) {
+                            sheet.dialog.dismiss();
                             host.openApkMirror(id);
                         } else {
-                            show(host, id, option);
+                            switchSource(option);
                         }
                     });
             u.weight(choices, chip);
@@ -197,16 +223,16 @@ final class HistorySheet {
                 if (installedCode > 0 && entry.versionCode > 0) {
                     u.gap(titleRow, DesignTokens.SPACE_2);
                     if (entry.versionCode == installedCode) {
-                        titleRow.addView(u.controls.statusPill("当前版本", u.good, u.goodSoft), CompanionUi.WRAP, CompanionUi.WRAP);
+                        titleRow.addView(u.controls.statusPill(u.tr("当前版本"), u.good, u.goodSoft), CompanionUi.WRAP, CompanionUi.WRAP);
                     } else if (entry.versionCode < installedCode) {
-                        titleRow.addView(u.controls.statusPill("可回退", u.warning, u.warningSoft), CompanionUi.WRAP, CompanionUi.WRAP);
+                        titleRow.addView(u.controls.statusPill(u.tr("可回退"), u.warning, u.warningSoft), CompanionUi.WRAP, CompanionUi.WRAP);
                     } else {
-                        titleRow.addView(u.controls.statusPill("更新", u.info, u.infoSoft), CompanionUi.WRAP, CompanionUi.WRAP);
+                        titleRow.addView(u.controls.statusPill(u.tr("更新"), u.info, u.infoSoft), CompanionUi.WRAP, CompanionUi.WRAP);
                     }
                 }
                 u.gap(col, 3);
                 StringBuilder meta = new StringBuilder();
-                if (entry.versionCode > 0) meta.append("code ").append(entry.versionCode);
+                if (entry.versionCode > 0) meta.append(u.tr("内部版本")).append(" ").append(entry.versionCode);
                 if (entry.size > 0) {
                     if (meta.length() > 0) meta.append(" · ");
                     meta.append(NetworkMonitor.formatBytes(entry.size));
@@ -258,7 +284,5 @@ final class HistorySheet {
 
         u.gap(sheet.body, DesignTokens.SPACE_3);
         sheet.body.addView(u.type("回退到更低版本时仍强制核验包名与发布者签名；若使用系统标准安装器降级，Android 可能需要先卸载新版，或切换 Shizuku / Dhizuku / Root 安装器。", 12, u.muted, 400));
-
-        host.showSheet(sheet, this::redraw);
     }
 }

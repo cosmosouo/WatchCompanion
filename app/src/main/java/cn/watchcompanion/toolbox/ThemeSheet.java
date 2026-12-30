@@ -1,15 +1,18 @@
 package cn.watchcompanion.toolbox;
 
 import android.graphics.Color;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
+import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
-import android.widget.Switch;
 import android.widget.TextView;
 import cn.watchcompanion.toolbox.ui.DesignTokens;
 import cn.watchcompanion.toolbox.ui.ThemeConfig;
@@ -31,9 +34,17 @@ final class ThemeSheet {
 
     private static void show(Host host, int scrollY) {
         CompanionUi u = host.ui();
-        ThemeConfig config = ThemeConfig.load(u.activity);
         UiOverlays.BottomSheet sheet = u.sheet(u.tr("主题自定义"));
         sheet.restoreScrollY(scrollY);
+        populate(host, sheet);
+        host.showSheet(sheet, () -> show(host, sheet.scrollY()));
+    }
+
+    private static void populate(Host host, UiOverlays.BottomSheet sheet) {
+        CompanionUi u = host.ui();
+        ThemeConfig config = ThemeConfig.load(u.activity);
+        sheet.setTitle(u.tr("主题自定义"));
+        sheet.clearBody();
 
         // Live preview card
         LinearLayout preview = u.controls.card(u.paper, u.border, DesignTokens.SPACE_3, DesignTokens.SPACE_3);
@@ -73,14 +84,18 @@ final class ThemeSheet {
         u.gap(sheet.body, DesignTokens.SPACE_3);
 
         // AMOLED pure black toggle
-        LinearLayout amoledCard = u.controls.card(u.subtle, 0, DesignTokens.SPACE_4, DesignTokens.SPACE_2);
+        LinearLayout amoledCard = u.controls.card(u.subtle, 0, DesignTokens.SPACE_2, DesignTokens.SPACE_1);
         sheet.body.addView(amoledCard, CompanionUi.MATCH, CompanionUi.WRAP);
-        Switch amoledSwitch = u.controls.styledSwitch(u.tr("AMOLED 纯黑"), config.amoledDark, (v, enabled) -> {
-            config.withAmoledDark(enabled).save(u.activity);
-            reopen(host, sheet);
-        });
-        amoledCard.addView(amoledSwitch, CompanionUi.MATCH, CompanionUi.WRAP);
-        amoledCard.addView(u.type("深色模式下将画布背景切换为 #000000 纯黑，减少 OLED 功耗。", 12, u.muted, 400));
+        LinearLayout amoledRow = u.controls.switchRow(
+                u.tr("AMOLED 纯黑"),
+                u.tr("深色模式下将画布背景切换为 #000000 纯黑，减少 OLED 功耗。"),
+                config.amoledDark,
+                (v, enabled) -> {
+                    config.withAmoledDark(enabled).save(u.activity);
+                    reopen(host, sheet);
+                }
+        );
+        amoledCard.addView(amoledRow, CompanionUi.MATCH, CompanionUi.WRAP);
         u.gap(sheet.body, DesignTokens.SPACE_4);
 
         // Color source (Default / Monet / Custom)
@@ -111,22 +126,49 @@ final class ThemeSheet {
             u.gap(seedCard, DesignTokens.SPACE_3);
             LinearLayout hexRow = u.row();
             seedCard.addView(hexRow, CompanionUi.MATCH, CompanionUi.WRAP);
+            View liveSwatch = new View(u.context);
+            liveSwatch.setBackground(u.tokens.shape(config.seedColor, DesignTokens.RADIUS_PILL, u.border));
+            liveSwatch.setContentDescription(u.tr("当前种子色预览"));
+            hexRow.addView(liveSwatch, u.dp(28), u.dp(28));
+            u.gap(hexRow, DesignTokens.SPACE_2);
             EditText hexInput = u.controls.styledTextField("#RRGGBB", ThemeConfig.formatHex(config.seedColor),
                     InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            hexInput.setImeOptions(EditorInfo.IME_ACTION_DONE);
             u.weight(hexRow, hexInput);
             u.gap(hexRow, DesignTokens.SPACE_2);
             TextView hexError = u.type("", 12, u.danger, 500);
             hexError.setVisibility(View.GONE);
-            Button applyHex = u.button(u.tr("保存"), 0, true, () -> {
+            Runnable commitHex = () -> {
                 Integer parsed = ThemeConfig.parseHex(hexInput.getText().toString());
                 if (parsed == null) {
-                    hexError.setText("请输入 6 位十六进制色值，例如 #5B7CFF");
+                    hexError.setText(u.tr("请输入 6 位十六进制色值，例如 #5B7CFF"));
                     hexError.setVisibility(View.VISIBLE);
                     return;
                 }
                 config.withSource(ThemeConfig.ColorSource.CUSTOM).withSeedColor(parsed).save(u.activity);
                 reopen(host, sheet);
+            };
+            hexInput.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                    Integer parsed = ThemeConfig.parseHex(s == null ? "" : s.toString());
+                    if (parsed != null) {
+                        liveSwatch.setBackground(u.tokens.shape(parsed, DesignTokens.RADIUS_PILL, u.border));
+                        hexError.setVisibility(View.GONE);
+                    }
+                }
+                @Override public void afterTextChanged(Editable s) {}
             });
+            hexInput.setOnEditorActionListener((view, actionId, event) -> {
+                if (actionId == EditorInfo.IME_ACTION_DONE
+                        || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                        && event.getAction() == KeyEvent.ACTION_UP)) {
+                    commitHex.run();
+                    return true;
+                }
+                return false;
+            });
+            Button applyHex = u.button(u.tr("保存"), 0, true, commitHex);
             hexRow.addView(applyHex, CompanionUi.WRAP, CompanionUi.WRAP);
             u.gap(seedCard, DesignTokens.SPACE_1);
             seedCard.addView(hexError, CompanionUi.MATCH, CompanionUi.WRAP);
@@ -170,15 +212,14 @@ final class ThemeSheet {
                 sheet.body.addView(u.type("当前调色盘风格在 2021 与 2025 规范下输出一致；色调点、中性、鲜明与表现力支持 2025 规范差异。", 12, u.muted, 400));
             }
         }
-
-        host.showSheet(sheet, () -> show(host, scrollY));
     }
 
     private static void reopen(Host host, UiOverlays.BottomSheet sheet) {
-        int scrollY = sheet.scrollY();
-        sheet.dialog.dismiss();
         host.onThemeChanged();
-        show(host, scrollY);
+        if (sheet.dialog.isShowing()) {
+            sheet.refreshTheme(host.ui().controls);
+            populate(host, sheet);
+        }
     }
 
     private static void addSwatchRows(Host host, CompanionUi u, ThemeConfig config,

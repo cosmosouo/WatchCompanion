@@ -7,6 +7,7 @@ import android.net.Uri;
 import android.os.*;
 import android.provider.Settings;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.view.*;
 import android.widget.*;
 import cn.watchcompanion.toolbox.ui.DesignTokens;
@@ -29,7 +30,7 @@ public final class MainActivity extends Activity {
     private final ExecutorService workers=Executors.newFixedThreadPool(3);
     private final Map<String,Catalog.Release> releases=new HashMap<>();
     private final Map<String,String> issues=new HashMap<>();
-    private final Map<String,Integer> scrollOffsets=new HashMap<>();
+    private final MainScaffold scaffold = new MainScaffold();
     private Apps apps; private Transfers transfers;
     private NetworkMonitor networkMonitor;
     private CompanionUi u;
@@ -39,17 +40,16 @@ public final class MainActivity extends Activity {
     private HistorySheet.Host historyHost;
     private SettingsSheet.Host settingsHost;
     private LinearLayout page;
-    private ScrollView scroll;
-    private TextView progress;
-    private ProgressBar meter;
     private UiOverlays.BottomSheet visibleSheet;
     private Dialog mirrorDialog;
     private Runnable reopenSheet;
     private Button grantButton;
-    private int activeTab = 0, previousTab = -1, workPercent = -1;
-    private boolean busy, binding, executing, serviceAttached, restoringScroll;
+    private int activeTab = 0, previousTab = -1, renderedTab = -1, workPercent = -1;
+    private boolean busy, binding, executing, serviceAttached;
     private int pendingAuthRequest;
     private String pickId, workLabel=""; private AtomicBoolean cancellation;
+    private boolean recentResultExpanded = true;
+    private String togglingListenerKey = "";
     private Shizuku.UserServiceArgs serviceArgs;
     private ShizukuTask pendingShizukuTask = ShizukuTask.PERMISSIONS;
     private List<String> accessSelection; private boolean accessMirror; private boolean accessKeepAlive;
@@ -136,7 +136,16 @@ public final class MainActivity extends Activity {
         EditionCapabilities.onActivityCreate(this, () -> ui(this::render));
         render();
     }
-    @Override protected void onResume() { super.onResume(); EditionCapabilities.onActivityResume(this); if(apps!=null){transfers.tidy();render();} }
+    @Override protected void onResume() {
+        super.onResume();
+        EditionCapabilities.onActivityResume(this);
+        if (apps != null) {
+            workers.execute(() -> {
+                transfers.tidy();
+                ui(this::render);
+            });
+        }
+    }
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putInt("activeTab", activeTab);
@@ -184,15 +193,16 @@ public final class MainActivity extends Activity {
     private String pageKey() { return EditionCapabilities.tabKey(activeTab); }
     void switchToTab(int tab) {
         if (tab < 0 || tab >= EditionCapabilities.tabCount()) tab = 0;
-        if (tab == activeTab) { if (scroll != null) scroll.smoothScrollTo(0, 0); return; }
-        if (scroll != null && scroll.isLaidOut() && !restoringScroll) scrollOffsets.put(pageKey(), scroll.getScrollY());
-        restoringScroll = false;
+        if (tab == activeTab) { scaffold.scrollToTop(); return; }
+        scaffold.saveScrollIfReady();
         previousTab = activeTab;
-        activeTab = tab; scroll = null; render();
+        activeTab = tab;
+        render();
     }
     @Override public void onConfigurationChanged(android.content.res.Configuration configuration) {
         super.onConfigurationChanged(configuration);
         if (apps == null) return;
+        scaffold.invalidate();
         Runnable restore = visibleSheet != null && visibleSheet.dialog.isShowing() ? reopenSheet : null;
         if (restore != null) visibleSheet.dialog.dismiss();
         render();
@@ -263,8 +273,9 @@ public final class MainActivity extends Activity {
         u.gap(sheet.body, DesignTokens.SPACE_4);
         LinearLayout optionsCard = u.controls.card(u.subtle, 0, DesignTokens.SPACE_4, DesignTokens.SPACE_2);
         sheet.body.addView(optionsCard, CompanionUi.MATCH, CompanionUi.WRAP);
-        Switch fallback = u.controls.styledSwitch(
-                "自动尝试 Aptoide",
+        LinearLayout fallbackRow = u.controls.switchRow(
+                u.tr("自动尝试 Aptoide"),
+                u.tr("三个商店都没有合适的安装包或历史库首屏无结果时，查询 Aptoide 的三星健康、三星智能穿戴、健康监测器和 S 换机助手。也可手动切换来源。"),
                 apps.prefs.getBoolean(AptoideStore.AUTO, false),
                 (view, enabled) -> {
                     apps.prefs.edit().putBoolean(AptoideStore.AUTO, enabled).apply();
@@ -272,13 +283,11 @@ public final class MainActivity extends Activity {
                     render();
                 }
         );
-        optionsCard.addView(fallback, CompanionUi.MATCH, CompanionUi.WRAP);
-        optionsCard.addView(u.type("三个商店都没有合适的安装包或历史库首屏无结果时，查询 Aptoide 的三星健康、三星智能穿戴、健康监测器和 S 换机助手。也可手动切换来源。", 13, u.muted, 400));
-        u.gap(optionsCard, DesignTokens.SPACE_3);
+        optionsCard.addView(fallbackRow, CompanionUi.MATCH, CompanionUi.WRAP);
         u.rule(optionsCard);
-        u.gap(optionsCard, DesignTokens.SPACE_2);
-        Switch globalGalaxy = u.controls.styledSwitch(
-                "三星商店使用国际区",
+        LinearLayout globalGalaxyRow = u.controls.switchRow(
+                u.tr("三星商店使用国际区"),
+                u.tr("默认使用国区。部分手表插件或健康监测器在国区无更新时，可切换国际区尝试；Wear OS 中国版始终查询国区。"),
                 GalaxyStore.Region.saved(this) == GalaxyStore.Region.GLOBAL,
                 (view, enabled) -> {
                     GalaxyStore.Region.save(this, enabled ? GalaxyStore.Region.GLOBAL : GalaxyStore.Region.CHINA);
@@ -287,126 +296,46 @@ public final class MainActivity extends Activity {
                     render();
                 }
         );
-        optionsCard.addView(globalGalaxy, CompanionUi.MATCH, CompanionUi.WRAP);
-        optionsCard.addView(u.type("默认使用国区。部分手表插件或健康监测器在国区无更新时，可切换国际区尝试；Wear OS 中国版始终查询国区。", 13, u.muted, 400));
-        u.gap(optionsCard, DesignTokens.SPACE_1);
+        optionsCard.addView(globalGalaxyRow, CompanionUi.MATCH, CompanionUi.WRAP);
         showSheet(sheet, this::storeSheet);
     }
     private void render() {
         if (isDestroyed() || apps == null) return;
-        if (scroll != null && scroll.isLaidOut() && !restoringScroll) scrollOffsets.put(pageKey(), scroll.getScrollY());
         u = new CompanionUi(this, ThemeConfig.load(this));
         u.windowColors(getWindow());
         grantButton = null;
-        LinearLayout root = u.column();
-        root.setGravity(Gravity.CENTER_HORIZONTAL);
-        root.setBackgroundColor(u.paper);
-        root.setFocusableInTouchMode(true);
-        UiChrome.applySafeInsets(root, 0, 0, 0, 0);
-        setContentView(root);
-        root.requestFocus();
-
-        int width = u.tokens.contentWidthPx();
-        root.addView(UiChrome.topBar(u.controls, EditionCapabilities.appTitle(u), u.tr("外观设置"), u.tr("设置"),
-                this::appearanceSheet, this::settingsSheet), width, CompanionUi.WRAP);
-        if (busy) drawProgress(root, width); else { progress = null; meter = null; }
-
-        scroll = new ScrollView(u.context);
-        scroll.setFillViewport(false);
-        scroll.setVerticalScrollBarEnabled(false);
-        root.addView(scroll, new LinearLayout.LayoutParams(width, 0, 1));
-        page = u.column();
-        u.controls.pad(page, DesignTokens.SPACE_5, DesignTokens.SPACE_2, DesignTokens.SPACE_5, DesignTokens.SPACE_6);
-        scroll.addView(page);
-        page.addView(u.controls.pageTitle(EditionCapabilities.tabTitle(u, activeTab)));
-        if (activeTab == 0) drawUpdates();
-        else if (EditionCapabilities.isAccessTab(activeTab)) drawAccess();
-        else EditionCapabilities.drawExtraTab(this, page, u, activeTab);
-
-        View dockDivider = new View(u.context);
-        dockDivider.setBackgroundColor(u.border);
-        root.addView(dockDivider, new LinearLayout.LayoutParams(width, u.tokens.pxLine(0.75f)));
-        LinearLayout dock = u.column();
-        u.controls.pad(dock, DesignTokens.SPACE_4, DesignTokens.SPACE_2, DesignTokens.SPACE_4, DesignTokens.SPACE_3);
-        root.addView(dock, width, CompanionUi.WRAP);
-        dock.addView(u.tabDock(EditionCapabilities.buildTabs(u, this), activeTab, previousTab));
+        List<UiChrome.FloatingTabDock.TabItem> tabs = EditionCapabilities.buildTabs(u, this);
+        boolean rebuilt = scaffold.needsRebuild(u, tabs.size());
+        boolean tabChanged = renderedTab != activeTab;
+        page = scaffold.ensureScaffold(this, u, activeTab, previousTab,
+                this::appearanceSheet, this::settingsSheet, tabs);
         previousTab = -1;
+        renderedTab = activeTab;
 
-        final ScrollView target = scroll;
-        final String currentKey = pageKey();
-        target.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
-            if (!restoringScroll && v == scroll) {
-                scrollOffsets.put(currentKey, scrollY);
-            }
-        });
-        int offset = scrollOffsets.getOrDefault(currentKey, 0);
-        if (offset > 0) {
-            restoringScroll = true;
-            target.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
-                @Override public boolean onPreDraw() {
-                    if (target != scroll) {
-                        if (target.getViewTreeObserver().isAlive()) {
-                            target.getViewTreeObserver().removeOnPreDrawListener(this);
-                        }
-                        return true;
-                    }
-                    if (target.getHeight() <= 0 || target.getChildCount() == 0) {
-                        return true;
-                    }
-                    int maxScroll = Math.max(0, target.getChildAt(0).getHeight()
-                            - (target.getHeight() - target.getPaddingTop() - target.getPaddingBottom()));
-                    int clamped = Math.min(offset, maxScroll);
-                    target.scrollTo(0, clamped);
-                    scrollOffsets.put(currentKey, clamped);
-                    restoringScroll = false;
-                    if (target.getViewTreeObserver().isAlive()) {
-                        target.getViewTreeObserver().removeOnPreDrawListener(this);
-                    }
-                    return true;
-                }
-            });
-            target.post(() -> {
-                if (target == scroll && restoringScroll && target.isLaidOut()
-                        && target.getHeight() > 0 && target.getChildCount() > 0) {
-                    int maxScroll = Math.max(0, target.getChildAt(0).getHeight()
-                            - (target.getHeight() - target.getPaddingTop() - target.getPaddingBottom()));
-                    int clamped = Math.min(offset, maxScroll);
-                    target.scrollTo(0, clamped);
-                    scrollOffsets.put(currentKey, clamped);
-                    restoringScroll = false;
-                }
-            });
-        } else {
-            restoringScroll = false;
-        }
-    }
-    private void drawProgress(LinearLayout root, int width) {
-        LinearLayout area = u.column();
-        u.controls.pad(area, DesignTokens.SPACE_5, DesignTokens.SPACE_1, DesignTokens.SPACE_5, DesignTokens.SPACE_2);
-        root.addView(area, width, CompanionUi.WRAP);
         AtomicBoolean token = cancellation;
         Runnable onCancel = token == null ? null : () -> {
             token.set(true);
-            setProgress("正在取消…");
+            setProgress(u.tr("正在取消…"));
         };
-        UiControls.LoadingBanner banner = u.controls.loadingBanner(workLabel, onCancel);
-        progress = banner.label;
-        meter = banner.meter;
-        area.addView(banner.root, CompanionUi.MATCH, CompanionUi.WRAP);
-        updateMeter();
-    }
-    private void updateMeter() {
-        if (meter == null) return;
-        meter.setIndeterminate(workPercent < 0);
-        if (workPercent >= 0) meter.setProgress(workPercent);
+        scaffold.syncProgress(u, busy, workLabel, workPercent, onCancel);
+        scaffold.prepareContent(pageKey(), rebuilt, tabChanged);
+        page.addView(u.controls.pageTitle(EditionCapabilities.tabTitle(u, activeTab)));
+        apps.beginRenderCache();
+        try {
+            if (activeTab == 0) drawUpdates();
+            else if (EditionCapabilities.isAccessTab(activeTab)) drawAccess();
+            else EditionCapabilities.drawExtraTab(this, page, u, activeTab);
+        } finally {
+            apps.endRenderCache();
+        }
     }
     private boolean free() { if (!busy && pendingAuthRequest == 0) return true; note("请等待当前操作完成"); return false; }
     private void begin(String label, boolean canCancel) {
         busy = true; workLabel = label; workPercent = -1; cancellation = canCancel ? new AtomicBoolean() : null; render();
     }
-    private void setProgress(String label) { workLabel = label; if (progress != null) progress.setText(label); }
-    private void setProgress(String label, int percent) { workPercent = percent; setProgress(label); updateMeter(); }
-    private void finishWork() { busy = false; cancellation = null; workLabel = ""; workPercent = -1; render(); }
+    private void setProgress(String label) { workLabel = label; scaffold.setProgressLabel(label); }
+    private void setProgress(String label, int percent) { workPercent = percent; workLabel = label; scaffold.setProgress(label, percent); }
+    private void finishWork() { busy = false; cancellation = null; workLabel = ""; workPercent = -1; togglingListenerKey = ""; render(); }
     private static String error(Throwable e) { String s = e.getMessage(); return s == null || s.trim().isEmpty() ? e.getClass().getSimpleName() : s; }
     private String since(String key) {
         long time = apps.prefs.getLong(key, 0);
@@ -418,14 +347,11 @@ public final class MainActivity extends Activity {
         List<String> ids = apps.ids();
         boolean[] installed = new boolean[Catalog.REQUIRED.size()]; int count = 0;
         for (int i = 0; i < installed.length; i++) { installed[i] = apps.installed(Catalog.REQUIRED.get(i)) != null; if (installed[i]) count++; }
-        u.gap(page, DesignTokens.SPACE_2);
         Catalog.Store store = selectedStore();
         String checkedKey = "checked." + store.key;
         if (store == Catalog.Store.TENCENT && !apps.prefs.contains(checkedKey)) checkedKey = "checked";
-        String checked = apps.prefs.getLong(checkedKey, 0) == 0 ? u.tr("尚未检查版本") : "上次检查  " + since(checkedKey);
-        TextView meta = u.controls.statusPill(checked, u.muted, u.subtle);
-        page.addView(meta, CompanionUi.WRAP, CompanionUi.WRAP);
-        u.gap(page, DesignTokens.SPACE_4);
+        String checked = apps.prefs.getLong(checkedKey, 0) == 0 ? u.tr("尚未检查版本") : u.tr("上次检查") + "  " + since(checkedKey);
+        u.gap(page, DesignTokens.SPACE_3);
 
         LinearLayout hero = u.controls.heroCard();
         page.addView(hero);
@@ -435,12 +361,17 @@ public final class MainActivity extends Activity {
         u.weight(heroRow, reading);
         reading.addView(u.type(u.tr("必装应用"), 13, u.muted, 600));
         u.gap(reading, DesignTokens.SPACE_1);
+        TextView meta = u.controls.statusPill(checked, u.muted, u.subtle);
+        meta.setMaxLines(1);
+        meta.setEllipsize(TextUtils.TruncateAt.END);
+        reading.addView(meta, CompanionUi.WRAP, CompanionUi.WRAP);
+        u.gap(reading, DesignTokens.SPACE_1);
         LinearLayout number = u.row();
         number.setGravity(Gravity.BOTTOM);
         reading.addView(number);
         number.addView(u.controls.displayNumber(Integer.toString(count)));
         u.gap(number, DesignTokens.SPACE_2);
-        TextView suffix = u.type("/ " + installed.length + " 已安装", 15, u.ink, 500);
+        TextView suffix = u.type("/ " + installed.length + " " + u.tr("已安装"), 15, u.ink, 500);
         suffix.setPadding(0, 0, 0, u.dp(5));
         number.addView(suffix);
         u.gap(reading, DesignTokens.SPACE_3);
@@ -484,7 +415,7 @@ public final class MainActivity extends Activity {
     }
     private void drawPaused(Transfers.PausedDownload paused) {
         u.gap(page, DesignTokens.SPACE_4);
-        LinearLayout box = u.panel(u.warningSoft, u.tone(0xFFE8C8B3, 0xFF563B29), DesignTokens.SPACE_4, DesignTokens.SPACE_4);
+        LinearLayout box = u.panel(u.warningSoft, u.warningBorder, DesignTokens.SPACE_4, DesignTokens.SPACE_4);
         page.addView(box);
         LinearLayout top = u.row();
         box.addView(top);
@@ -503,7 +434,18 @@ public final class MainActivity extends Activity {
         LinearLayout actions = sideBySide ? u.row() : u.column();
         box.addView(actions);
         Button resume = u.button(u.tr("继续下载"), R.drawable.ic_update, true, this::resumePausedDownload);
-        Button discard = u.button(u.tr("清除续传"), 0, false, () -> { if (free()) { transfers.discardPaused(); render(); } });
+        Button discard = u.button(u.tr("清除续传"), 0, false, () -> {
+            if (!free()) return;
+            if (paused.done > 0) {
+                u.modal(u.tr("清除续传数据"), u.tr("已下载的断点数据将被删除，下次需重新开始下载。"))
+                        .negative(u.tr("取消"), null)
+                        .positive(u.tr("确认清除"), () -> { transfers.discardPaused(); render(); })
+                        .show();
+            } else {
+                transfers.discardPaused();
+                render();
+            }
+        });
         availability(resume, !busy);
         availability(discard, !busy);
         if (sideBySide) actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
@@ -523,7 +465,7 @@ public final class MainActivity extends Activity {
     private void drawPending() {
         u.gap(page, DesignTokens.SPACE_4);
         String id = apps.prefs.getString("ready.id", "");
-        LinearLayout ready = u.panel(u.goodSoft, u.tone(0xFFC2E0D0, 0xFF284B3C), DesignTokens.SPACE_4, DesignTokens.SPACE_4);
+        LinearLayout ready = u.panel(u.goodSoft, u.goodBorder, DesignTokens.SPACE_4, DesignTokens.SPACE_4);
         page.addView(ready);
         LinearLayout top = u.row();
         ready.addView(top);
@@ -531,7 +473,7 @@ public final class MainActivity extends Activity {
         u.gap(top, DesignTokens.SPACE_3);
         LinearLayout infoCol = u.column();
         u.weight(top, infoCol);
-        infoCol.addView(u.type("待安装 · " + apps.title(id), 16, u.ink, 600));
+        infoCol.addView(u.type(u.tr("待安装") + " · " + u.tr(apps.title(id)), 16, u.ink, 600));
         u.gap(infoCol, 3);
         String version = apps.prefs.getString("ready.version", "");
         String source = apps.prefs.getString("ready.source", "");
@@ -540,8 +482,14 @@ public final class MainActivity extends Activity {
         boolean sideBySide = u.wideForArtwork();
         LinearLayout actions = sideBySide ? u.row() : u.column();
         ready.addView(actions);
-        Button install = u.button("继续安装", R.drawable.ic_check, true, this::installReady);
-        Button discard = u.button("清除暂存", 0, false, () -> { if (free()) { transfers.discard(); render(); } });
+        Button install = u.button(u.tr("继续安装"), R.drawable.ic_check, true, this::installReady);
+        Button discard = u.button(u.tr("清除暂存"), 0, false, () -> {
+            if (!free()) return;
+            u.modal(u.tr("清除暂存安装包"), u.tr("已下载并校验的安装包将被删除，如需安装需重新下载。"))
+                    .negative(u.tr("取消"), null)
+                    .positive(u.tr("确认清除"), () -> { transfers.discard(); render(); })
+                    .show();
+        });
         availability(install, !busy);
         availability(discard, !busy);
         if (sideBySide) actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
@@ -580,7 +528,7 @@ public final class MainActivity extends Activity {
         return "型号插件";
     }
     private enum AppAction {
-        SOURCE("换源查找"), CHECK("检查"), RETRY("重试"), RECHECK("复查"), DOWNLOAD("下载"), VERIFY("下载核对");
+        SOURCE("换源查找"), CHECK("检查"), RETRY("重试"), RECHECK("重新检查"), DOWNLOAD("下载"), VERIFY("下载更新");
         final String label;
         AppAction(String label) { this.label = label; }
     }
@@ -619,12 +567,17 @@ public final class MainActivity extends Activity {
         }
         LinearLayout label = u.column(); u.weight(detail, label);
         TextView title = u.type(name, 16, u.ink, 600);
+        title.setMaxLines(2);
+        title.setEllipsize(TextUtils.TruncateAt.END);
         title.setCompoundDrawablesRelative(null, null, u.glyph(R.drawable.ic_arrow, 12, u.tertiary), null);
         title.setCompoundDrawablePadding(u.dp(6));
         label.addView(title, CompanionUi.WRAP, CompanionUi.WRAP);
         u.gap(label, 3);
         String subtitle = local == null ? "未安装 · " + purpose(id) : "本机 " + installedVersion(local);
-        label.addView(u.type(subtitle, 13, u.muted, 400));
+        TextView subView = u.type(subtitle, 13, u.muted, 400);
+        subView.setMaxLines(2);
+        subView.setEllipsize(TextUtils.TruncateAt.END);
+        label.addView(subView);
         if (release != null && release.store != null && release.store != selectedStore()) {
             u.gap(label, 5);
             label.addView(u.controls.statusPill("下载来源 · " + release.store.label, u.info, u.infoSoft), CompanionUi.WRAP, CompanionUi.WRAP);
@@ -655,7 +608,7 @@ public final class MainActivity extends Activity {
         u.tappable(detail, android.graphics.Color.TRANSPARENT, DesignTokens.RADIUS_CONTROL, () -> appSheet(id));
         boolean primaryAction = action == AppAction.DOWNLOAD || action == AppAction.VERIFY;
         Button quick = u.button(u.tr(action.label), 0, primaryAction, () -> appAction(id, action, release));
-        u.pad(quick, 12, 8);
+        u.pad(quick, u.tokens.isCompactScreen() ? 10 : 12, 8);
         quick.setContentDescription((action == AppAction.VERIFY ? "下载并核对更新" : action.label) + " · " + name);
         availability(quick, !busy);
         u.gap(item, DesignTokens.SPACE_1);
@@ -1135,25 +1088,33 @@ public final class MainActivity extends Activity {
             hasInstalled = true;
             if (apps.trusted(local)) {
                 selectable.add(id);
+                LinearLayout appRow = u.row();
+                u.pad(appRow, DesignTokens.SPACE_1, 2);
+                targets.addView(appRow, CompanionUi.MATCH, CompanionUi.WRAP);
                 CheckBox choice = u.controls.styledCheckBox(
-                        apps.title(id),
+                        u.tr(apps.title(id)),
                         apps.prefs.getBoolean("selected." + id, true),
                         (button, on) -> {
                             apps.prefs.edit().putBoolean("selected." + id, on).apply();
                             updateGrantButton(status, selectable);
                         }
                 );
-                targets.addView(choice, CompanionUi.MATCH, CompanionUi.WRAP);
+                u.weight(appRow, choice);
+                ImageButton infoButton = u.iconButton(
+                        R.drawable.ic_sliders,
+                        u.tr(apps.title(id)) + " · " + u.tr("系统权限与后台设置") + " · " + installedVersion(local),
+                        () -> details(id));
+                appRow.addView(infoButton, u.dp(DesignTokens.TOUCH_MIN), u.dp(DesignTokens.TOUCH_MIN));
             } else {
                 LinearLayout identity = u.column();
                 u.pad(identity, DesignTokens.SPACE_3, DesignTokens.SPACE_2);
                 targets.addView(identity);
-                identity.addView(u.type(apps.title(id), 16, u.ink, 600));
+                identity.addView(u.type(u.tr(apps.title(id)), 16, u.ink, 600));
                 u.gap(identity, DesignTokens.SPACE_1);
                 identity.addView(u.controls.statusPill("签名待核对，暂不可批量配置", u.warning, u.warningSoft), CompanionUi.WRAP, CompanionUi.WRAP);
                 if (Catalog.plugin(id)) u.linkRow(targets, R.drawable.ic_shield, "核对插件签名", "", () -> reviewTrust(id));
+                u.linkRow(targets, R.drawable.ic_sliders, u.tr("系统权限与后台设置"), "版本 " + installedVersion(local), () -> details(id));
             }
-            u.linkRow(targets, R.drawable.ic_sliders, "系统权限与后台设置", "版本 " + installedVersion(local), () -> details(id));
         }
         if (hasInstalled) {
             page.addView(targets);
@@ -1170,12 +1131,17 @@ public final class MainActivity extends Activity {
         u.section(page, "配置内容");
         LinearLayout settings = u.controls.surfaceCard(DesignTokens.SPACE_4, DesignTokens.SPACE_4);
         page.addView(settings);
-        settings.addView(u.type("配对权限", 16, u.ink, 600));
+        settings.addView(u.type(u.tr("推荐配置"), 13, u.accent, 650));
         u.gap(settings, DesignTokens.SPACE_1);
         settings.addView(u.type("按应用声明配置附近设备、发送通知，以及旧版蓝牙扫描所需的定位权限。", 13, u.muted, 400));
-        u.gap(settings, DesignTokens.SPACE_3);
+        u.gap(settings, DesignTokens.SPACE_2);
         u.rule(settings);
         accessSwitch(settings, "允许手表读取手机通知", "穿戴应用或型号插件可读取微信等通知内容。", "mirror");
+        u.rule(settings);
+        accessSwitch(settings, "同步配置通用后台保活", "为所选组件加入电池白名单、允许后台运行并设为活跃分组。", "keepAlive", true);
+        u.gap(settings, DesignTokens.SPACE_2);
+        settings.addView(u.type(u.tr("按需开启"), 13, u.muted, 650));
+        u.gap(settings, DesignTokens.SPACE_1);
         u.rule(settings);
         accessSwitch(settings, "允许三星健康记录身体活动", "选中三星健康时，为其配置身体活动权限。", PermissionRules.Extra.MOTION.key);
         u.rule(settings);
@@ -1184,8 +1150,6 @@ public final class MainActivity extends Activity {
         accessSwitch(settings, "电话状态与通讯录", "用于手表来电和联系人同步，仅配置所选组件声明的权限。", PermissionRules.Extra.CALLS.key);
         u.rule(settings);
         accessSwitch(settings, "身体传感器", "需要读取传感器时，为所选组件配置其声明的身体传感器权限。", PermissionRules.Extra.SENSORS.key);
-        u.rule(settings);
-        accessSwitch(settings, "同步配置通用后台保活", "为所选组件加入电池白名单、允许后台运行并设为活跃分组。", "keepAlive", true);
         u.gap(settings, DesignTokens.SPACE_3);
         grantButton = u.button("一键配置权限", R.drawable.ic_shield, true, this::startAccess);
         settings.addView(grantButton, CompanionUi.MATCH, CompanionUi.WRAP);
@@ -1198,28 +1162,42 @@ public final class MainActivity extends Activity {
             u.section(page, "最近配置结果");
             LinearLayout report = u.controls.surfaceCard(DesignTokens.SPACE_4, DesignTokens.SPACE_4);
             page.addView(report);
-            report.addView(u.mono(since("configured"), 12, u.tertiary));
-            u.gap(report, DesignTokens.SPACE_2);
-            LinearLayout reportBody = u.controls.card(u.subtle, 0, DesignTokens.SPACE_3, DesignTokens.SPACE_3);
-            TextView detail = u.type(result, 14, u.ink, 400);
-            detail.setTextIsSelectable(true);
-            reportBody.addView(detail);
-            report.addView(reportBody, CompanionUi.MATCH, CompanionUi.WRAP);
+            LinearLayout headerRow = u.row();
+            report.addView(headerRow, CompanionUi.MATCH, CompanionUi.WRAP);
+            u.weight(headerRow, u.mono(since("configured"), 12, u.tertiary));
+            Button toggleReport = u.controls.ghostButton(
+                    u.tr(recentResultExpanded ? "收起" : "展开"), 0,
+                    () -> { recentResultExpanded = !recentResultExpanded; render(); });
+            u.pad(toggleReport, 10, 4);
+            headerRow.addView(toggleReport, CompanionUi.WRAP, CompanionUi.WRAP);
+            u.gap(headerRow, DesignTokens.SPACE_1);
+            Button clearReport = u.controls.ghostButton(u.tr("清空"), 0, () -> {
+                apps.prefs.edit().remove("result").remove("configured").apply();
+                render();
+            });
+            u.pad(clearReport, 10, 4);
+            headerRow.addView(clearReport, CompanionUi.WRAP, CompanionUi.WRAP);
+            if (recentResultExpanded) {
+                u.gap(report, DesignTokens.SPACE_2);
+                LinearLayout reportBody = u.controls.card(u.subtle, 0, DesignTokens.SPACE_3, DesignTokens.SPACE_3);
+                TextView detail = u.type(result, 14, u.ink, 400);
+                detail.setTextIsSelectable(true);
+                reportBody.addView(detail);
+                report.addView(reportBody, CompanionUi.MATCH, CompanionUi.WRAP);
+            }
         }
     }
     private void accessSwitch(LinearLayout settings, String label, String explanation, String key) {
         accessSwitch(settings, label, explanation, key, false);
     }
     private void accessSwitch(LinearLayout settings, String label, String explanation, String key, boolean defaultValue) {
-        u.gap(settings, DesignTokens.SPACE_1);
-        Switch choice = u.controls.styledSwitch(
+        LinearLayout row = u.controls.switchRow(
                 label,
+                explanation,
                 apps.prefs.getBoolean(key, defaultValue),
                 (view, on) -> apps.prefs.edit().putBoolean(key, on).apply()
         );
-        settings.addView(choice, CompanionUi.MATCH, CompanionUi.WRAP);
-        settings.addView(u.type(explanation, 13, u.muted, 400));
-        u.gap(settings, DesignTokens.SPACE_3);
+        settings.addView(row, CompanionUi.MATCH, CompanionUi.WRAP);
     }
     private void drawNotificationListenerSection(int shizukuStatus) {
         u.section(page, "系统通知使用权");
@@ -1255,6 +1233,7 @@ public final class MainActivity extends Activity {
                 u.gap(card, DesignTokens.SPACE_2);
                 rendered++;
                 boolean enabled = apps.listenerEnabled(component);
+                boolean togglingThis = component.flattenToString().equals(togglingListenerKey);
                 LinearLayout row = u.row();
                 row.setMinimumHeight(u.dp(56));
                 card.addView(row, CompanionUi.MATCH, CompanionUi.WRAP);
@@ -1271,6 +1250,8 @@ public final class MainActivity extends Activity {
                 u.gap(info, DesignTokens.SPACE_1);
                 TextView pill = !trusted
                         ? u.controls.statusPill("签名待核对", u.warning, u.warningSoft)
+                        : togglingThis
+                                ? u.controls.statusPill(u.tr("切换中…"), u.info, u.infoSoft)
                         : (enabled
                                 ? u.controls.statusPill("已开启", u.good, u.goodSoft)
                                 : u.controls.statusPill("未开启", u.muted, u.subtle));
@@ -1280,7 +1261,7 @@ public final class MainActivity extends Activity {
                         onToggleNotificationListener(id, component, targetState, trusted, shizukuStatus));
                 toggle.setContentDescription(displayTitle + " 通知使用权");
                 toggle.setMinimumWidth(u.dp(DesignTokens.TOUCH_MIN));
-                toggle.setEnabled(!busy && pendingAuthRequest == 0);
+                toggle.setEnabled(!busy && pendingAuthRequest == 0 && !togglingThis);
                 row.addView(toggle, CompanionUi.WRAP, CompanionUi.WRAP);
             }
         }
@@ -1311,11 +1292,13 @@ public final class MainActivity extends Activity {
             return;
         }
         if (EditionCapabilities.canToggleNotificationListenerWithRoot()) {
+            togglingListenerKey = component.flattenToString();
             toggleNotificationListenerWithRoot(id, component, enable);
             return;
         }
         if (shizukuStatus >= 2) {
             if (!free()) { render(); return; }
+            togglingListenerKey = component.flattenToString();
             pendingShizukuTask = ShizukuTask.TOGGLE_LISTENER;
             pendingListenerPkg = id;
             pendingListenerComponent = component;
