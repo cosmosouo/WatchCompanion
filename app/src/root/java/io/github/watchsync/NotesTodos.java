@@ -51,6 +51,7 @@ final class NotesTodos {
     private final Method nextSortId;
     private final String namespace;
     private volatile int watchUid = -1;
+    private boolean unregisterPending;
 
     NotesTodos(Context app, SharedPreferences settings, ClassLoader loader) throws Exception {
         this.app = app;
@@ -112,14 +113,19 @@ final class NotesTodos {
                 worker.execute(this::publish);
             }
         });
-        worker.scheduleWithFixedDelay(this::publish, 0, 45, TimeUnit.SECONDS);
+        worker.execute(this::publish);
+        worker.scheduleWithFixedDelay(() -> {
+            if (Config.enabled(settings, Config.TODOS, false) || watchUid >= 0 || unregisterPending) publish();
+        }, 45, 45, TimeUnit.SECONDS);
     }
 
     private void publish() {
         Bundle registration = new Bundle();
-        registration.putBinder("notes", Config.enabled(settings, Config.TODOS, false) ? endpoint : null);
+        boolean enabled = Config.enabled(settings, Config.TODOS, false);
+        registration.putBinder("notes", enabled ? endpoint : null);
         Bundle response = call("todo_register", registration);
-        watchUid = response == null ? -1 : response.getInt("uid", -1);
+        unregisterPending = !enabled && response == null;
+        watchUid = !enabled || response == null ? -1 : response.getInt("uid", -1);
     }
 
     private Bundle call(String method, Bundle value) {

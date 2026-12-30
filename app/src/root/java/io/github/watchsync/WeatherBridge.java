@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.util.Log;
 import java.util.Set;
 import java.util.concurrent.Executors;
@@ -26,6 +27,8 @@ final class WeatherBridge {
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
     private volatile boolean started;
     private String publishedForecast;
+    private long lastSuccessMs = -1;
+    private boolean offReported;
 
     WeatherBridge(Context context, SharedPreferences options, WearBridge transport) {
         this.context = context;
@@ -101,7 +104,17 @@ final class WeatherBridge {
 
     void start() {
         started = true;
-        worker.scheduleWithFixedDelay(this::reconcile, 2, 40, TimeUnit.SECONDS);
+        worker.scheduleWithFixedDelay(() -> {
+            boolean active = enabled();
+            if (!active && offReported) return;
+            if (shouldPoll(active, publishedForecast != null, lastSuccessMs, SystemClock.elapsedRealtime())) {
+                reconcile();
+            }
+        }, 2, 40, TimeUnit.SECONDS);
+    }
+
+    static boolean shouldPoll(boolean enabled, boolean published, long lastSuccess, long now) {
+        return !enabled || !published || lastSuccess < 0 || now < lastSuccess || now - lastSuccess >= 120_000;
     }
 
     void refresh() {
@@ -125,6 +138,7 @@ final class WeatherBridge {
 
     private void reconcile() {
         try {
+            offReported = false;
             if (hasSamsungWeather()) {
                 transport.status("weather", "weather_native_phone");
                 return;
@@ -137,8 +151,9 @@ final class WeatherBridge {
                 stop();
                 return;
             }
-            publish(null, false, false);
+            lastSuccessMs = publish(null, false, false) ? SystemClock.elapsedRealtime() : -1;
         } catch (Exception e) {
+            lastSuccessMs = -1;
             Log.w("WatchSync", "Xiaomi weather sync unavailable: " + e.getClass().getSimpleName());
             transport.status("weather", "weather_error");
         }
@@ -200,7 +215,7 @@ final class WeatherBridge {
             send(owner, "standalone");
             ledger.edit().remove(REMOTE_OWNER).apply();
         }
-        transport.status("weather", "off");
+        offReported = transport.status("weather", "off");
     }
 
     @android.annotation.SuppressLint("ApplySharedPref")

@@ -29,6 +29,13 @@ public class DiagnosticLogTest {
         assertTrue(text.contains("token ab…k"));
     }
 
+    @Test public void exportsKnownDndEventsWithoutRelaxingDeviceRedaction() {
+        assertEquals("watch_rule_updated", DiagnosticLog.exportEvent("watch_rule_updated"));
+        assertEquals("watch_request", DiagnosticLog.exportEvent("watch_request"));
+        assertEquals("<node>", DiagnosticLog.exportEvent("watch_rule_updated_123456"));
+        assertEquals("<node>", DiagnosticLog.redact("watch_rule_updated"));
+    }
+
     @Test public void appendsFiltersAndCapsEntries() throws Exception {
         for (int i = 0; i < DiagnosticLog.MAX_ENTRIES + 3; i++) {
             DiagnosticLog.append(log, i % 2 == 0 ? "camera" : "health", i % 2 == 0 ? "info" : "error", "event" + i, null);

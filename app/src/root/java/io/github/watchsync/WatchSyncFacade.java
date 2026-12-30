@@ -36,6 +36,7 @@ public final class WatchSyncFacade {
     public static final String KEY_BEDTIME = Config.BEDTIME;
     public static final String KEY_WORLD = Config.WORLD;
     public static final String KEY_DND = Config.DND;
+    public static final String KEY_DND_RECOVERY = Config.DND_RECOVERY;
     public static final String KEY_SLEEP_SCHEDULE = Config.SLEEP_SCHEDULE;
     public static final String KEY_CAMERA_PREVIEW = Config.CAMERA_PREVIEW;
     public static final String KEY_CAMERA_OPEN = Config.CAMERA_OPEN;
@@ -179,6 +180,10 @@ public final class WatchSyncFacade {
         }
         if (!saved) return false;
         SharedPreferences local = localBridgeState(context);
+        if (Config.DND_RECOVERY.equals(key)) {
+            local.edit().putBoolean(Config.DND_RECOVERY, value).apply();
+            return true;
+        }
         if ((Config.SLEEP_SCHEDULE.equals(key) || CAT_MODES.equals(key)) && !value) {
             local.edit().remove("status_sleep").apply();
         }
@@ -661,6 +666,10 @@ public final class WatchSyncFacade {
 
     private static void updateWatchDndPermission(Context context, SharedPreferences prefs) {
         SharedPreferences local = localBridgeState(context);
+        boolean automatic = prefs.getBoolean(Config.DND_RECOVERY, false);
+        if (local.getBoolean(Config.DND_RECOVERY, false) != automatic) {
+            local.edit().putBoolean(Config.DND_RECOVERY, automatic).apply();
+        }
         boolean allowed = Config.enabled(prefs, Config.DND, false);
         if (local.getBoolean("allow_watch_dnd", false) == allowed) return;
         local.edit().putBoolean("allow_watch_dnd", allowed).apply();
@@ -746,6 +755,91 @@ public final class WatchSyncFacade {
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    public static boolean requestDndSetup(Context context) {
+        if (!isFeatureEnabled(KEY_DND, false)) return false;
+        try {
+            return SyncProvider.call(context, "request_dnd_setup", null, null) != null;
+        } catch (RuntimeException unavailable) {
+            DiagnosticLog.syncError(DiagnosticLog.DND, "setup_request_failed", unavailable);
+            return false;
+        }
+    }
+
+    public static boolean requestDndRecovery(Context context) {
+        if (!isFeatureEnabled(KEY_DND, false) || !WATCH7_PLUGIN.equals(activeWatchPlugin(context))) return false;
+        try {
+            return SyncProvider.call(context, "request_dnd_recovery", null, null) != null;
+        } catch (RuntimeException unavailable) {
+            DiagnosticLog.syncError(DiagnosticLog.DND, "recovery_request_failed", unavailable);
+            return false;
+        }
+    }
+
+    static String dndRecoveryLabel(String status, long age) {
+        boolean recent = age >= 0 && age < DndRecovery.REQUEST_MS;
+        return switch (status) {
+            case "requested" -> recent ? "正在联系手机上的 Watch7 插件…" : "插件未及时响应，请检查模块和连接";
+            case "submitted" -> recent ? "查询已发出，等待手表上报勿扰变化…" : "未收到新的勿扰指令，请核对两端状态";
+            case "received" -> recent ? "已收到手表指令，正在核对手机状态…" : "已收到手表指令，请核对手机状态";
+            case "verified" -> "上次收到手表指令后，手机勿扰状态与指令一致";
+            case "mismatch" -> "手机状态与手表指令不一致，请检查定时勿扰或其他规则";
+            case "unavailable" -> "已收到手表指令，无法核对手机状态，请检查勿扰权限";
+            case "single_required" -> "请仅连接一块 Watch7，待连接稳定后重试";
+            case "busy" -> "刚刚已发起查询，请稍后再试";
+            case "cancelled" -> "同步状态已变化，本次查询已取消";
+            case "failed" -> "未能确认查询已发出，请检查连接后重试";
+            case "no_update" -> "未收到新的勿扰指令。若两端仍不一致，请打开手表「设置」首页";
+            default -> "请让手表保持想要的勿扰状态，再点「查询一次」";
+        };
+    }
+
+    public static Runnable observeDndRecovery(Context context, Consumer<String> display) {
+        SharedPreferences state = localBridgeState(context);
+        Handler main = new Handler(Looper.getMainLooper());
+        class Observer implements SharedPreferences.OnSharedPreferenceChangeListener, Runnable {
+            @Override public void onSharedPreferenceChanged(SharedPreferences prefs, String key) {
+                if (key == null || "status_dnd_recovery".equals(key) || "status_time_dnd_recovery".equals(key)) run();
+            }
+            @Override public void run() {
+                main.removeCallbacks(this);
+                String status = state.getString("status_dnd_recovery", "");
+                long age = System.currentTimeMillis() - state.getLong("status_time_dnd_recovery", 0L);
+                display.accept(dndRecoveryLabel(status, age));
+                if (age >= 0 && age < DndRecovery.REQUEST_MS
+                        && ("requested".equals(status) || "submitted".equals(status) || "received".equals(status))) {
+                    main.postDelayed(this, DndRecovery.REQUEST_MS - age);
+                }
+            }
+        }
+        Observer observer = new Observer();
+        state.registerOnSharedPreferenceChangeListener(observer);
+        observer.run();
+        return () -> {
+            state.unregisterOnSharedPreferenceChangeListener(observer);
+            main.removeCallbacks(observer);
+        };
+    }
+
+    public static String dndStatusLabel(String status) {
+        return switch (status) {
+            case "dnd_queued" -> "手机已提交 · 手表执行情况未知";
+            case "dnd_retry" -> "发送失败，等待重试";
+            case "dnd_failed" -> "发送失败，请检查手表连接";
+            case "dnd_waiting" -> "等待手表连接";
+            case "dnd_unavailable" -> "暂时无法读取勿扰状态";
+            default -> "";
+        };
+    }
+
+    public static String dndSetupLabel(Context context) {
+        return switch (runtimeStatus(context, "status_dnd_setup")) {
+            case "queued" -> "上次请求已提交，请切换手机勿扰并观察手表";
+            case "failed" -> "未能提交，请检查手表连接后重试";
+            case "single_required" -> "请只连接一块 Watch7 后重试";
+            default -> "手机开关勿扰时手表不响应？尝试开启手表端同步";
+        };
     }
 
     public static boolean isXiaomiDefaultSms(Context context) {
@@ -1051,7 +1145,8 @@ public final class WatchSyncFacade {
                 state.getLong("status_time_connection", 0L), System.currentTimeMillis());
         boolean active = isModuleActive();
         String features = active ? " alarm_sync=" + isFeatureEnabled(KEY_ALARMS, false)
-                + " dnd_sync=" + isFeatureEnabled(KEY_DND, false) : "";
+                + " dnd_sync=" + isFeatureEnabled(KEY_DND, false)
+                + " dnd_recovery_auto=" + isFeatureEnabled(KEY_DND_RECOVERY, false) : "";
         return "module_active=" + active + " connection=" + connection + features + "\n";
     }
 

@@ -17,7 +17,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -26,6 +28,7 @@ final class WearBridge {
     static final int WAKE_ID = 1_600_000_001;
     static final String GMS = "com.google.android.gms.wearable.";
     static final String DND_PATH = "/w_module_sec_watch_setting/phone/dnd/dnd_turn_on_now";
+    static final String DND_SYNC_PATH = "/w_module_sec_watch_setting/phone/dnd/sync_do_not_disturb/enabled";
     private static final String ALARM_ITEM = "/c_alarm/item/";
     private static final String DELETE_ALARM_ITEM = "/c_alarm/del_item";
     private static final String CLOCK_INFO = "/c_alarm/clockpackage_info";
@@ -53,18 +56,29 @@ final class WearBridge {
     private static final String ALARM_STOP = "/c_alarm/stopped";
     private static final String TIMER_STOP = "/c_timer/stopped";
     private final ClockStops clockStops;
-    private DndState lastDnd;
+    private final DndDelivery dnd = new DndDelivery();
+    private final DndRecovery recovery = new DndRecovery();
+    private boolean dndReadFailed;
+    private long dndRequest;
     private String lastCities;
     private String lastSleepSchedule;
     private String lastAlarmNotiMap;
-    private volatile boolean bridgeObserversRegistered;
+    private boolean clockObserverRegistered;
+    private boolean phoneObserverRegistered;
+    private final AtomicBoolean refreshQueued = new AtomicBoolean();
+    private final AtomicBoolean reconnectQueued = new AtomicBoolean();
     private volatile boolean dndObserverRegistered;
+    private boolean recoveryObserverRegistered;
     private volatile boolean cameraObserverRegistered;
     private long lastCameraLaunch;
 
     record DndState(int filter, int duration, long end) {
+        static boolean known(int filter) {
+            return filter >= NotificationManager.INTERRUPTION_FILTER_ALL && filter <= NotificationManager.INTERRUPTION_FILTER_ALARMS;
+        }
+
         static DndState from(int filter, int duration, long end, long now) {
-            if (filter < NotificationManager.INTERRUPTION_FILTER_ALL || filter > NotificationManager.INTERRUPTION_FILTER_ALARMS) return null;
+            if (!known(filter)) return null;
             boolean timed = filter != NotificationManager.INTERRUPTION_FILTER_ALL && end > now;
             return new DndState(filter, timed ? duration : 0, timed ? end : 0L);
         }
@@ -78,7 +92,11 @@ final class WearBridge {
         weather = new WeatherBridge(context, options, this);
         stockCamera = new StockWatchCamera(this, context, options, cameraWorker);
         optionListener = (p, key) -> {
-            if (Config.SyncCategory.CAMERA.key.equals(key) || Config.categoryOf(key) == Config.SyncCategory.CAMERA) {
+            if (Config.DND_RECOVERY.equals(key)) {
+                runBackground(() -> {
+                    if (!on(Config.DND_RECOVERY) && recovery.automaticPending()) cancelDndRecovery();
+                });
+            } else if (Config.SyncCategory.CAMERA.key.equals(key) || Config.categoryOf(key) == Config.SyncCategory.CAMERA) {
                 stockCamera.refreshAdvertisement();
             }
             else if (Config.WEATHER.equals(key) || Config.SyncCategory.SYSTEM_APPS.key.equals(key)) {
@@ -116,10 +134,10 @@ final class WearBridge {
             wire.bind(context);
             WatchModule.safely("init notification settings", this::ensureNotificationSettingsInitialized);
             Log.i("WatchSync", "wear wire: " + wire.describe() + " ready=" + wire.ready());
-            WatchModule.safely("initial watch reconcile", this::reconcileSafely);
+            WatchModule.safely("initial watch reconcile", () -> reconcileSafely("start"));
         });
         // New Watch connections may come while neither phone application UI is open.
-        worker.scheduleWithFixedDelay(() -> WatchModule.safely("watch reconcile", this::reconcileSafely),
+        worker.scheduleWithFixedDelay(() -> WatchModule.safely("watch reconcile", () -> reconcileSafely("periodic")),
             40, 40, TimeUnit.SECONDS);
     }
 
@@ -127,21 +145,37 @@ final class WearBridge {
         if (!dndObserverRegistered) {
             try {
                 context.getContentResolver().registerContentObserver(Settings.Global.getUriFor("zen_mode"), false,
-                    ClockBridge.observe(() -> worker.execute(() -> WatchModule.safely("phone DND change", this::sendDnd))));
+                    ClockBridge.observe(() -> runBackground(() -> sendDnd("change", null, null, null))));
                 dndObserverRegistered = true;
             } catch (RuntimeException failure) {
                 DiagnosticLog.syncError(DiagnosticLog.DND, "observe_failed", failure);
             }
         }
-        if (!bridgeObserversRegistered) {
+        if (!recoveryObserverRegistered && WatchPlugins.WATCH7.equals(context.getPackageName())) {
+            try {
+                context.getContentResolver().registerContentObserver(SyncProvider.DND_RECOVERY_EVENT, false,
+                    ClockBridge.observe(() -> runBackground(() -> requestDndRecovery(false))));
+                recoveryObserverRegistered = true;
+            } catch (RuntimeException failure) {
+                DiagnosticLog.syncError(DiagnosticLog.DND, "recovery_observe_failed", failure);
+            }
+        }
+        if (!clockObserverRegistered) {
             try {
                 context.getContentResolver().registerContentObserver(SyncProvider.CLOCK_EVENT, false, ClockBridge.observe(this::refresh));
+                clockObserverRegistered = true;
+            } catch (RuntimeException unavailable) {
+                Log.w("WatchSync", "Clock observer unavailable", unavailable);
+            }
+        }
+        if (!phoneObserverRegistered) {
+            try {
                 context.getContentResolver().registerContentObserver(SyncProvider.PHONE_EVENT, false, ClockBridge.observe(() -> {
                     stockCamera.refreshAdvertisement();
                     weather.refresh();
                     refresh();
                 }));
-                bridgeObserversRegistered = true;
+                phoneObserverRegistered = true;
             } catch (RuntimeException e) {
                 Log.w("WatchSync", "Module observer unavailable", e);
             }
@@ -155,7 +189,11 @@ final class WearBridge {
     }
 
     void refresh() {
-        worker.execute(() -> WatchModule.safely("watch refresh", this::reconcileSafely));
+        if (!refreshQueued.compareAndSet(false, true)) return;
+        worker.execute(() -> {
+            refreshQueued.set(false);
+            WatchModule.safely("watch refresh", () -> reconcileSafely("refresh"));
+        });
     }
 
     void runBackground(WatchModule.Checked action) {
@@ -163,18 +201,20 @@ final class WearBridge {
     }
 
     void onConnectionChanged() {
+        if (!reconnectQueued.compareAndSet(false, true)) return;
         worker.schedule(() -> {
+            reconnectQueued.set(false);
+            weather.connectionChanged();
             ensureObserversRegistered();
             wire.bind(context);
-            lastDnd = null;
+            resetDnd();
             sentRows.clear();
             lastAlarmNotiMap = null;
             WatchModule.safely("init notification settings", this::ensureNotificationSettingsInitialized);
-            WatchModule.safely("watch reconnect reconcile", this::reconcileSafely);
+            WatchModule.safely("watch reconnect reconcile", () -> reconcileSafely("reconnect"));
             MessagesBridge.triggerRefresh();
         }, 2, TimeUnit.SECONDS);
         stockCamera.refreshAfterConnection();
-        weather.connectionChanged();
     }
 
     private boolean on(String key) { return Config.enabled(options, key, false); }
@@ -189,11 +229,11 @@ final class WearBridge {
         return sleepSyncOn && !requestedEnabled;
     }
 
-    private void reconcileSafely() {
+    private void reconcileSafely(String source) {
         ensureObserversRegistered();
-        reportConnection();
+        Set<String> connected = reportConnection();
         if (!clockStops.isEmpty()) WatchModule.safely("retry native Clock alerts", this::flushClockStops);
-        WatchModule.safely("native DND sync", this::sendDnd);
+        WatchModule.safely("native DND sync", () -> sendDnd(source, connected, null, null));
         Bundle state;
         try {
             state = SyncProvider.call(context, "get_clock", null, null);
@@ -219,15 +259,15 @@ final class WearBridge {
         WatchModule.safely("native world clock", () -> pushWorldClock(state));
     }
 
-    private void reportConnection() {
+    private Set<String> reportConnection() {
+        Set<String> connected = null;
         try {
-            Set<String> connected = nodes();
+            connected = nodes();
             if (connected.isEmpty()) {
-                lastDnd = null;
                 status("connection", "disconnected");
                 WatchModule.safely("clear disconnected watch battery",
                     () -> WatchBatteryBridge.pollStoredBattery(context, false));
-                return;
+                return connected;
             }
             stockCamera.ensureAdvertised();
             WatchModule.safely("poll stored watch battery",
@@ -240,6 +280,7 @@ final class WearBridge {
         } catch (Exception e) {
             status("connection", "unavailable");
         }
+        return connected;
     }
 
     private void reconcileAlarmRecords(Bundle state, boolean alarms, boolean wake) throws Exception {
@@ -706,17 +747,146 @@ final class WearBridge {
         status("sleep", "sleep_queued");
     }
 
-    private void sendDnd() throws Exception {
+    private void resetDnd() {
+        cancelDndRecovery();
+        dnd.reset();
+        dndRequest++;
+        dndReadFailed = false;
+    }
+
+    private void sendDnd(String source, Set<String> known, Boolean requested, DndDelivery.Retry retry) {
+        if (retry != null && !dnd.pending(retry)) return;
         if (!on(Config.DND)) {
-            lastDnd = null;
+            resetDnd();
             return;
         }
-        Bundle state = SyncProvider.call(context, "get_dnd", null, null);
-        if (state == null) return;
-        DndState next = DndState.from(state.getInt("filter"), state.getInt("duration_minutes"),
-            state.getLong("end_at_ms"), System.currentTimeMillis());
-        if (next == null || next.equals(lastDnd) || nodes().isEmpty()) return;
+        Set<String> connected;
+        DndState next;
+        boolean setup;
+        try {
+            connected = known == null ? nodes() : known;
+            Bundle state = SyncProvider.call(context, "get_dnd", null, null);
+            if (state == null) throw new IllegalStateException("Missing DND state");
+            next = DndState.from(state.getInt("filter"), state.getInt("duration_minutes"),
+                state.getLong("end_at_ms"), System.currentTimeMillis());
+            if (next == null) throw new IllegalArgumentException("Unknown DND filter");
+            setup = state.getBoolean("setup_requested");
+            dndReadFailed = false;
+        } catch (Exception error) {
+            if (!dndReadFailed) {
+                DiagnosticLog.syncError(DiagnosticLog.DND, "phone_read_failed", error);
+                status("modes", "dnd_unavailable");
+            }
+            dndReadFailed = true;
+            cancelDndRecovery();
+            dnd.reset();
+            return;
+        }
         boolean enabled = next.filter() != NotificationManager.INTERRUPTION_FILTER_ALL;
+        boolean mismatch = requested != null && enabled != requested;
+        if (requested != null) {
+            DiagnosticLog.dnd(mismatch ? "phone_mismatch" : "phone_verified", "requested=" + requested + " actual=" + enabled);
+        }
+        if (setup) cancelDndRecovery();
+        if (setup && setupDndSync(connected)) return;
+        DndDelivery.Action action = dnd.begin(next, connected, mismatch || "setup".equals(source), retry);
+        if (action == DndDelivery.Action.SKIP) {
+            if ("periodic".equals(source)) requestDndRecovery(true);
+            return;
+        }
+        cancelDndRecovery();
+        String detail = "enabled=" + enabled + " timed=" + (next.end() > 0) + " source=" + source
+            + " peers=" + connected.size() + " attempt=" + dnd.attempt();
+        if (action == DndDelivery.Action.WAIT) {
+            DiagnosticLog.dnd("phone_waiting", detail);
+            status("modes", "dnd_waiting");
+            return;
+        }
+        long start = SystemClock.elapsedRealtime();
+        try {
+            publishDnd(next, enabled);
+        } catch (Exception error) {
+            DndDelivery.Retry later = dnd.failed();
+            Throwable cause = error.getCause() == null ? error : error.getCause();
+            DiagnosticLog.dnd("phone_publish_failed", detail + " ms=" + (SystemClock.elapsedRealtime() - start)
+                + " error=" + cause.getClass().getSimpleName() + " retry_s=" + (later == null ? 0 : later.delaySeconds()));
+            status("modes", later == null ? "dnd_failed" : "dnd_retry");
+            if (later != null) worker.schedule(() -> WatchModule.safely("retry DND",
+                () -> sendDnd("retry", null, null, later)), later.delaySeconds(), TimeUnit.SECONDS);
+            return;
+        }
+        dnd.published();
+        DiagnosticLog.dnd("phone_published", detail + " ms=" + (SystemClock.elapsedRealtime() - start));
+        status("modes", "dnd_queued");
+    }
+
+    private void cancelDndRecovery() {
+        if (recovery.cancel(SystemClock.elapsedRealtime())) status("dnd_recovery", "cancelled");
+    }
+
+    private void requestDndRecovery(boolean automatic) {
+        if (!WatchPlugins.WATCH7.equals(context.getPackageName()) || !on(Config.DND)) return;
+        String node = dnd.singlePeer();
+        if (automatic && (node == null || !on(Config.DND_RECOVERY) || !recovery.ready(true, SystemClock.elapsedRealtime()))) return;
+        Bundle claim = SyncProvider.call(context, "take_dnd_recovery", automatic ? "periodic" : null, null);
+        long now = SystemClock.elapsedRealtime();
+        if (claim == null || now >= claim.getLong("deadline")) {
+            if (automatic) recovery.postpone(now);
+            return;
+        }
+        DndRecovery.Query query = recovery.begin(node, automatic, now);
+        if (query == null) {
+            if (!automatic) status("dnd_recovery", node == null ? "single_required" : "busy");
+            return;
+        }
+        worker.schedule(() -> {
+            if (!recovery.finish(query)) return;
+            if (!automatic) DiagnosticLog.dnd("recovery_no_update", "source=manual");
+            status("dnd_recovery", "no_update");
+        }, DndRecovery.RESPONSE_MS, TimeUnit.MILLISECONDS);
+        ForkJoinPool.commonPool().execute(() -> sendDndQuery(query, claim.getLong("deadline")));
+    }
+
+    private void sendDndQuery(DndRecovery.Query query, long deadline) {
+        String result;
+        try {
+            if (!recovery.current(query, SystemClock.elapsedRealtime())) return;
+            String current = DndRecovery.target(wire.connectedNodes(), wire::nodeId);
+            long now = SystemClock.elapsedRealtime();
+            if (!query.node().equals(current)) result = "single_required";
+            else if (now >= deadline || !on(Config.DND) || query.automatic() && !on(Config.DND_RECOVERY)) result = "cancelled";
+            else result = recovery.send(query, now, wire::send) ? "submitted" : "failed";
+        } catch (Exception | LinkageError failure) {
+            DiagnosticLog.syncError(DiagnosticLog.DND, "recovery_send_failed", failure);
+            result = "failed";
+        }
+        String outcome = result;
+        worker.execute(() -> {
+            if (!recovery.current(query, SystemClock.elapsedRealtime())) return;
+            if (!"submitted".equals(outcome)) recovery.finish(query);
+            DiagnosticLog.dnd("recovery_" + outcome, "source=" + (query.automatic() ? "periodic" : "manual"));
+            status("dnd_recovery", outcome);
+        });
+    }
+
+    private void verifyRecoveredDnd(boolean requested) {
+        if (!on(Config.DND)) {
+            status("dnd_recovery", "cancelled");
+            return;
+        }
+        Bundle state = SyncProvider.call(context, "get_dnd", "verify", null);
+        int filter = state == null ? NotificationManager.INTERRUPTION_FILTER_UNKNOWN : state.getInt("filter");
+        if (state == null || !state.getBoolean("access") || !DndState.known(filter)) {
+            status("dnd_recovery", "unavailable");
+            return;
+        }
+        boolean actual = filter != NotificationManager.INTERRUPTION_FILTER_ALL;
+        DiagnosticLog.dnd(requested == actual ? "phone_verified" : "phone_mismatch",
+            "requested=" + requested + " actual=" + actual + " source=recovery");
+        status("dnd_recovery", requested == actual ? "verified" : "mismatch");
+    }
+
+    private void publishDnd(DndState next, boolean enabled) throws Exception {
         var item = dataItem(DND_PATH);
         putString(item, "from", "phone");
         putLong(item, "time", System.currentTimeMillis());
@@ -725,9 +895,37 @@ final class WearBridge {
         putInt(item, "intZenDuration", next.duration());
         putLong(item, "longZenDurationEndtime", next.end());
         putConfirmed(item);
-        lastDnd = next;
-        DiagnosticLog.dnd("phone_published", "enabled=" + enabled + " timed=" + (next.end() > 0));
-        status("modes", "dnd_queued");
+    }
+
+    private boolean setupDndSync(Set<String> connected) {
+        if (connected.size() != 1 || !WatchPlugins.WATCH7.equals(context.getPackageName())) {
+            DiagnosticLog.dnd("setup_skipped", "peers=" + connected.size());
+            status("dnd_setup", "single_required");
+            return false;
+        }
+        try {
+            var item = dataItem(DND_SYNC_PATH);
+            putString(item, "from", "phone");
+            putLong(item, "time", System.currentTimeMillis());
+            putString(item, "key", "booleanIsChecked");
+            putBoolean(item, "booleanIsChecked", true);
+            putConfirmed(item);
+        } catch (Exception error) {
+            DiagnosticLog.syncError(DiagnosticLog.DND, "setup_failed", error);
+            status("dnd_setup", "failed");
+            return false;
+        }
+        DiagnosticLog.dnd("setup_published", "enabled=true");
+        status("dnd_setup", "queued");
+        dnd.reset();
+        long expected = ++dndRequest;
+        worker.schedule(() -> WatchModule.safely("refresh DND after setup", () -> {
+            if (expected != dndRequest || !on(Config.DND)) return;
+            Set<String> current = nodes();
+            if (!current.equals(connected)) return;
+            sendDnd("setup", current, null, null);
+        }), 3, TimeUnit.SECONDS);
+        return true;
     }
 
     static JSONObject alarmChange(String path, String data) throws JSONException {
@@ -1043,16 +1241,40 @@ final class WearBridge {
         if (!"watch".equals(Reflect.invoke(map, "l", new Class<?>[]{String.class}, "from"))) return;
         boolean on = (Boolean) Reflect.invoke(map, "d", new Class<?>[]{String.class, boolean.class},
             "booleanIsChecked", false);
+        if (!on && (Boolean) Reflect.invoke(map, "d", new Class<?>[]{String.class, boolean.class},
+                "booleanIsChecked", true)) return;
+        long sent = (Long) Reflect.invoke(map, "k", new Class<?>[]{String.class, long.class}, "time", 0L);
         int duration = (Integer) Reflect.invoke(map, "i", new Class<?>[]{String.class, int.class}, "intZenDuration", 0);
         long end = (Long) Reflect.invoke(map, "k", new Class<?>[]{String.class, long.class}, "longZenDurationEndtime", 0L);
+        long receivedAt = SystemClock.elapsedRealtime();
+        long wallTime = System.currentTimeMillis();
         worker.execute(() -> {
             try {
-                if (!on(Config.DND) || !nodes().contains(uri.getHost())) return;
+                if (!on(Config.DND)) return;
+                Set<String> connected = nodes();
+                if (!connected.contains(uri.getHost())) return;
                 Bundle request = new Bundle();
                 request.putBoolean("on", on);
+                request.putLong("sent_at_ms", sent);
                 request.putInt("duration_minutes", duration);
                 request.putLong("end_at_ms", end);
-                SyncProvider.call(context, "dnd_request", null, request);
+                Bundle receipt = SyncProvider.call(context, "dnd_request", null, request);
+                if (receipt == null || !receipt.getBoolean("accepted")) return;
+                dnd.watchRequest();
+                boolean observed = connected.size() == 1 && recovery.received(uri.getHost(), sent, wallTime, receivedAt);
+                cancelDndRecovery();
+                if (observed) {
+                    DiagnosticLog.dnd("recovery_received", "enabled=" + on);
+                    status("dnd_recovery", "received");
+                }
+                long expected = ++dndRequest;
+                worker.schedule(() -> {
+                    if (expected != dndRequest) return;
+                    WatchModule.safely("verify DND", () -> {
+                        if (observed) verifyRecoveredDnd(on);
+                        else sendDnd("verify", null, on, null);
+                    });
+                }, 2800, TimeUnit.MILLISECONDS);
             } catch (Exception e) {
                 DiagnosticLog.syncError(DiagnosticLog.DND, "apply_failed", e);
                 Log.w("WatchSync", "Unable to apply watch DND", e);
@@ -1063,7 +1285,7 @@ final class WearBridge {
     Set<String> nodes() throws Exception {
         Object result = wire.connectedNodes();
         Set<String> ids = new HashSet<>();
-        if (result instanceof List<?> list) {
+        if (result instanceof java.util.Collection<?> list) {
             for (Object node : list) {
                 String id = wire.nodeId(node);
                 if (id != null) ids.add(id);

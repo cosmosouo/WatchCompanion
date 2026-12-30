@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TimeZone;
+import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -40,8 +41,8 @@ final class XiaomiHealthData {
     private final Map<SampleKey, Row> written = new LinkedHashMap<>();
     private Object lastDatabase;
     private String lastOwner;
-    private boolean observing;
-    private final AtomicBoolean drainQueued = new AtomicBoolean();
+    private static final long IDLE_MS = 20_000;
+    private static final int PAGES_PER_BATCH = 32;
     private record SampleKey(Metric metric, long time) { }
 
     private XiaomiHealthData(Context context, SharedPreferences options, ClassLoader loader,
@@ -69,40 +70,23 @@ final class XiaomiHealthData {
         HealthSession.watchXiaomiAccount(module, context, loader);
         var adapter = new XiaomiHealthData(context, options, loader, new NativeRecords(loader),
             new HealthSession.Xiaomi(loader));
-        adapter.worker.execute(adapter::prepare);
-        adapter.worker.scheduleWithFixedDelay(adapter::refresh, 2, 5, TimeUnit.SECONDS);
+        var drain = new ObservedRefresh(adapter.worker, context.getContentResolver(),
+                SyncProvider.HEALTH_TARGET_EVENT, adapter::refresh);
+        module.keepPreferenceListener(options, (settings, key) -> {
+            if (key == null || Config.XIAOMI_HEALTH_DATA.equals(key)) drain.request();
+        });
+        drain.request();
     }
 
     private boolean active() {
         return options.getBoolean(Config.XIAOMI_HEALTH_DATA, false);
     }
 
-    private void prepare() {
-        if (active() && !observing) {
-            try {
-                context.getContentResolver().registerContentObserver(SyncProvider.HEALTH_TARGET_EVENT, false,
-                    ClockBridge.observe(() -> scheduleDrain(0)));
-                observing = true;
-            } catch (RuntimeException unavailable) {
-                // URI grants can be restored after Xiaomi Health starts.
-            }
-        }
-    }
-
-    private void scheduleDrain(long delayMillis) {
-        if (!drainQueued.compareAndSet(false, true)) return;
-        worker.schedule(() -> {
-            drainQueued.set(false);
-            refresh();
-        }, delayMillis, TimeUnit.MILLISECONDS);
-    }
-
-    private void refresh() {
+    private long refresh() {
         if (!active()) {
             scopeWriteCache(null, null);
-            return;
+            return IDLE_MS;
         }
-        prepare();
         boolean changedAny = false;
         try {
             String owner = account.current();
@@ -110,23 +94,24 @@ final class XiaomiHealthData {
             if (!Objects.equals(owner, account.current())) {
                 scopeWriteCache(null, null);
                 SyncProvider.call(context, "health_target_session", null, HealthSession.identify(null));
-                return;
+                return ObservedRefresh.RETRY_MS;
             }
             scopeWriteCache(database == null ? null : owner, database);
             Bundle session = HealthSession.identify(database == null ? null : owner);
             SyncProvider.call(context, "health_target_session", null, session);
-            if (database == null) return;
-            for (int i = 0; i < 32 && active(); i++) {
+            if (database == null) return ObservedRefresh.RETRY_MS;
+            for (int page = 0; page < PAGES_PER_BATCH && active(); page++) {
                 Bundle source = SyncProvider.call(context, "health_pending", null, session);
-                if (source == null || !source.containsKey("generation")) break;
+                if (source == null) return ObservedRefresh.RETRY_MS;
+                if (!source.containsKey("generation")) return IDLE_MS;
                 var chunks = source.getParcelableArrayList("page", Bundle.class);
-                if (chunks == null || chunks.isEmpty()) break;
+                if (chunks == null || chunks.isEmpty()) return ObservedRefresh.RETRY_MS;
                 var receipt = new Bundle(session);
                 receipt.putLong("generation", source.getLong("generation"));
                 receipt.putInt("cursor", source.getInt("cursor"));
                 receipt.putInt("attempt", source.getInt("attempt", -1));
                 var valid = SyncProvider.call(context, "health_validate", null, receipt);
-                if (!active() || valid == null || !valid.getBoolean("valid")) return;
+                if (!active() || valid == null || !valid.getBoolean("valid")) return ObservedRefresh.RETRY_MS;
                 int changed = 0;
                 boolean success = true;
                 try {
@@ -138,14 +123,13 @@ final class XiaomiHealthData {
                         }
                     }
                     for (var entry : batch.entrySet()) {
-                        if (!canWrite(owner, database, receipt)) return;
                         try {
-                            nativeRecords.withLockRetry(() -> {
-                                nativeRecords.write(entry.getKey(), entry.getValue());
-                                return null;
-                            });
+                            boolean wrote = writeWithLockRetry(() -> canWrite(owner, database, receipt),
+                                    () -> nativeRecords.write(entry.getKey(), entry.getValue()));
+                            if (!wrote) return ObservedRefresh.RETRY_MS;
                             for (Row row : entry.getValue()) written.put(key(row), row);
                             changed += entry.getValue().size();
+                            changedAny = true;
                         } catch (Exception | LinkageError e) {
                             success = false;
                             DiagnosticLog.healthError("xiaomi_write", e);
@@ -164,18 +148,13 @@ final class XiaomiHealthData {
                 receipt.putBoolean("success", success);
                 receipt.putInt("written", changed);
                 SyncProvider.call(context, "health_ack", null, receipt);
-                if (changed > 0) {
-                    changedAny = true;
-                    SummaryPoke.poke(context, loader);
-                }
-                if (!success) {
-                    scheduleDrain(10_000);
-                    return;
-                }
+                if (!success) return ObservedRefresh.RETRY_MS;
             }
-            if (changedAny) SummaryPoke.scheduleSafetyPulse(context, loader);
+            return active() ? 1_000 : IDLE_MS;
         } catch (Exception | LinkageError e) {
-            // The provider grant may not be restored yet. The next poll retries it.
+            return ObservedRefresh.RETRY_MS;
+        } finally {
+            if (changedAny && active()) SummaryPoke.poke(context, loader);
         }
     }
 
@@ -198,6 +177,38 @@ final class XiaomiHealthData {
 
     private static SampleKey key(Row row) {
         return new SampleKey(row.metric(), row.metric() == Metric.SLEEP ? row.end() : row.time());
+    }
+
+    interface Write { void run() throws Exception; }
+
+    static boolean writeWithLockRetry(Callable<Boolean> canWrite, Write write) throws Exception {
+        for (int attempt = 1; ; attempt++) {
+            if (!canWrite.call()) return false;
+            try {
+                write.run();
+                return true;
+            } catch (Throwable failure) {
+                if (!isDatabaseLocked(failure) || attempt >= 3) {
+                    if (failure instanceof Exception exception) throw exception;
+                    throw new IllegalStateException(failure);
+                }
+                try { Thread.sleep(200L << (attempt - 1)); }
+                catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(failure);
+                }
+            }
+        }
+    }
+
+    private static boolean isDatabaseLocked(Throwable failure) {
+        Throwable current = failure;
+        for (int depth = 0; current != null && depth < 8; depth++) {
+            if (current.getClass().getSimpleName().contains("DatabaseLocked")) return true;
+            if (current.getCause() == current) break;
+            current = current.getCause();
+        }
+        return false;
     }
 
     private static final class NativeRecords {
@@ -282,36 +293,6 @@ final class XiaomiHealthData {
             Class<?> databaseType = resolve(FITNESS + "persist.db.FitnessDatabase");
             Object companion = Reflect.field(databaseType, "Companion").get(null);
             return Reflect.invoke(companion, "getInstance", NO_ARGS);
-        }
-
-        <T> T withLockRetry(Callable<T> action) throws Exception {
-            for (int attempt = 1; ; attempt++) {
-                try {
-                    return action.call();
-                } catch (Throwable failure) {
-                    if (!isDatabaseLocked(failure) || attempt >= 3) {
-                        if (failure instanceof Exception e) throw e;
-                        throw new IllegalStateException(failure);
-                    }
-                    try { Thread.sleep(200L << (attempt - 1)); }
-                    catch (InterruptedException interrupted) {
-                        Thread.currentThread().interrupt();
-                        throw new IllegalStateException(failure);
-                    }
-                }
-            }
-        }
-
-        interface Callable<T> { T call() throws Exception; }
-
-        private static boolean isDatabaseLocked(Throwable failure) {
-            Throwable current = failure;
-            for (int depth = 0; current != null && depth < 8; depth++) {
-                if (current.getClass().getSimpleName().contains("DatabaseLocked")) return true;
-                if (current.getCause() == current) break;
-                current = current.getCause();
-            }
-            return false;
         }
 
         void write(Metric metric, List<Row> rows) throws Exception {

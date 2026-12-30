@@ -34,6 +34,7 @@ final class Config {
     static final String TIMERS = "timers";
     static final String WORLD = "world_clock";
     static final String DND = "dnd";
+    static final String DND_RECOVERY = "dnd_recovery";
     static final String BEDTIME = "bedtime";
     static final String SLEEP_SCHEDULE = "sleep_schedule";
     static final String MSG = "messages";
@@ -121,7 +122,7 @@ final class Config {
             case ALARMS, RING, TIMERS, BEDTIME, WORLD -> SyncCategory.CLOCK;
             case SMS, MSG -> SyncCategory.MESSAGES;
             case EVENTS, EVENT_WRITES, CALENDAR, SHIFTS, SHIFT_ALERTS -> SyncCategory.CALENDAR;
-            case SLEEP_SCHEDULE, DND -> SyncCategory.MODES;
+            case SLEEP_SCHEDULE, DND, DND_RECOVERY -> SyncCategory.MODES;
             case NOTES, TODOS, TODO_WRITES -> SyncCategory.NOTIFICATIONS;
             case CAMERA_PREVIEW, CAMERA_OPEN, CAMERA_SHUTTER, CAMERA_PROBE -> SyncCategory.CAMERA;
             case RECORDINGS, WEATHER, XIAOMI_BUDS -> SyncCategory.SYSTEM_APPS;

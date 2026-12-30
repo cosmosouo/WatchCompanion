@@ -131,7 +131,7 @@ final class DiagnosticLog {
             text.append(format.format(new Date(entry.optLong("time")))).append(' ')
                 .append(entry.optString("category")).append('/')
                 .append(redact(entry.optString("level"))).append(' ')
-                .append(redact(entry.optString("event")));
+                .append(exportEvent(entry.optString("event")));
             String detail = redact(entry.optString("detail"));
             if (!detail.isEmpty()) text.append(" [").append(detail).append(']');
             String error = redact(entry.optString("error"));
@@ -143,6 +143,10 @@ final class DiagnosticLog {
 
     static void clear() {
         clear(file);
+    }
+
+    static String exportEvent(String event) {
+        return "watch_rule_updated".equals(event) || "watch_request".equals(event) ? event : redact(event);
     }
 
     static String redact(String input) {

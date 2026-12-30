@@ -494,7 +494,7 @@ public final class MainActivity extends Activity {
         u.weight(top, infoCol);
         infoCol.addView(u.type(u.tr("已暂停下载") + " · " + u.tr(apps.title(paused.id)), 16, u.ink, 600));
         u.gap(infoCol, 3);
-        String progressText = NetworkMonitor.formatBytes(paused.done)
+        String progressText = (paused.done == 0 ? "0 B" : NetworkMonitor.formatBytes(paused.done))
                 + (paused.size > 0 ? " / " + NetworkMonitor.formatBytes(paused.size) : "")
                 + " · 保留断点续传数据";
         infoCol.addView(u.mono(progressText, 12, u.muted));

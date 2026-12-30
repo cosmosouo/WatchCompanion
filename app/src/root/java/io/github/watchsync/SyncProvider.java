@@ -5,6 +5,7 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.app.AppOpsManager;
+import android.app.NotificationManager;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
@@ -13,6 +14,7 @@ import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.ParcelFileDescriptor;
+import android.os.PowerManager;
 import android.os.Process;
 import android.os.SystemClock;
 import android.provider.Settings;
@@ -32,6 +34,7 @@ public final class SyncProvider extends ContentProvider {
     static final Uri URI = Uri.parse("content://" + BuildConfig.APPLICATION_ID + ".state");
     static final Uri CLOCK_EVENT = URI.buildUpon().appendPath("clock").build();
     static final Uri PHONE_EVENT = URI.buildUpon().appendPath("phone").build();
+    static final Uri DND_RECOVERY_EVENT = URI.buildUpon().appendPath("dnd-recovery").build();
     static final Uri COMMAND_EVENT = URI.buildUpon().appendPath("command").build();
     static final Uri CAMERA_EVENT = URI.buildUpon().appendPath("camera").build();
     static final Uri CAMERA_STATE_EVENT = URI.buildUpon().appendPath("camera-state").build();
@@ -51,6 +54,9 @@ public final class SyncProvider extends ContentProvider {
     private final ArrayDeque<Bundle> watchFindCommands = new ArrayDeque<>();
     private final java.util.Map<String, Bundle> watchFindResults = new java.util.HashMap<>();
     private long nextWatchFindId = 0;
+    private long dndSetupDeadline;
+    private long dndRecoveryDeadline;
+    private boolean dndRecoveryClaimed;
     private final EnumMap<NotificationPolicy.ClockAlert, NotificationPolicy.ClockReceipt> clockReceipts =
         new EnumMap<>(NotificationPolicy.ClockAlert.class);
     private long nextCommandId = 0;
@@ -340,7 +346,9 @@ public final class SyncProvider extends ContentProvider {
                 case "status" -> {
                     require(plugin || clock);
                     if (arg == null || !arg.matches("[a-z_]{1,30}")) return null;
-                    if ("connection".equals(arg) || "camera".equals(arg) || "camera_gate".equals(arg)
+                    if ("dnd_recovery".equals(arg)) require(plugin && WatchPlugins.WATCH7.equals(caller));
+                    if ("connection".equals(arg) || "modes".equals(arg) || "dnd_setup".equals(arg)
+                            || "camera".equals(arg) || "camera_gate".equals(arg)
                             || "camera_preview".equals(arg) || "weather".equals(arg)) require(plugin);
                     state.edit().putString("status_" + arg, bounded(extras, "value"))
                         .putLong("status_time_" + arg, System.currentTimeMillis()).apply();
@@ -360,9 +368,39 @@ public final class SyncProvider extends ContentProvider {
                     result.putBoolean("connected", "connected".equals(status));
                     return result;
                 }
+                case "request_dnd_setup" -> {
+                    require(own);
+                    if (!state.getBoolean("allow_watch_dnd", false)) return null;
+                    dndRecoveryDeadline = 0;
+                    dndSetupDeadline = SystemClock.elapsedRealtime() + 15_000;
+                    notifyAt(PHONE_EVENT);
+                }
+                case "request_dnd_recovery" -> {
+                    require(own);
+                    long now = SystemClock.elapsedRealtime();
+                    if (!canReceiveDnd() || dndSetupDeadline > now || dndRecoveryDeadline > now) return null;
+                    dndRecoveryDeadline = now + DndRecovery.REQUEST_MS;
+                    dndRecoveryClaimed = false;
+                    state.edit().putString("status_dnd_recovery", "requested")
+                        .putLong("status_time_dnd_recovery", System.currentTimeMillis()).apply();
+                    notifyAt(DND_RECOVERY_EVENT);
+                }
+                case "take_dnd_recovery" -> {
+                    require(plugin && WatchPlugins.WATCH7.equals(caller));
+                    if (arg != null && !"periodic".equals(arg)) return null;
+                    return takeDndRecovery(arg != null);
+                }
                 case "get_dnd" -> {
                     require(plugin);
-                    return PhoneDnd.read(context);
+                    if ("verify".equals(arg)) return PhoneDnd.currentFilter(context);
+                    Bundle result = PhoneDnd.read(context);
+                    if (WatchPlugins.WATCH7.equals(caller) && dndSetupDeadline != 0) {
+                        if (dndSetupDeadline > SystemClock.elapsedRealtime() && state.getBoolean("allow_watch_dnd", false)) {
+                            result.putBoolean("setup_requested", true);
+                        }
+                        dndSetupDeadline = 0;
+                    }
+                    return result;
                 }
                 case "todo_register" -> {
                     require(notes);
@@ -417,8 +455,9 @@ public final class SyncProvider extends ContentProvider {
                 }
                 case "dnd_request" -> {
                     require(plugin);
-                    if (extras != null) PhoneDnd.apply(context, extras.getBoolean("on"),
-                        extras.getLong("end_at_ms"), extras.getInt("duration_minutes"));
+                    Bundle result = new Bundle();
+                    result.putBoolean("accepted", extras != null && PhoneDnd.fromWatch(context, extras));
+                    return result;
                 }
                 case "watch_battery" -> {
                     require(plugin);
@@ -568,6 +607,31 @@ public final class SyncProvider extends ContentProvider {
         } finally {
             Binder.restoreCallingIdentity(identity);
         }
+    }
+
+    private boolean canReceiveDnd() {
+        return state.getBoolean("allow_watch_dnd", false)
+            && context.getSystemService(NotificationManager.class).isNotificationPolicyAccessGranted();
+    }
+
+    Bundle takeDndRecovery(boolean automatic) {
+        long now = SystemClock.elapsedRealtime();
+        if (automatic) {
+            if (dndRecoveryDeadline > now || dndSetupDeadline > now || !canReceiveDnd()
+                    || !state.getBoolean(Config.DND_RECOVERY, false)
+                    || context.getSystemService(PowerManager.class).isPowerSaveMode()
+                    || !DndRecovery.batteryReady(state.getBoolean("watch_battery_connected", false),
+                        state.getInt("watch_battery_level", -1), state.getLong("watch_battery_time", 0L),
+                        System.currentTimeMillis())) return null;
+            dndRecoveryDeadline = now + DndRecovery.REQUEST_MS;
+        } else if (dndRecoveryClaimed || now >= dndRecoveryDeadline) {
+            return null;
+        }
+        dndRecoveryClaimed = true;
+        if (dndSetupDeadline > now || !canReceiveDnd()) return null;
+        Bundle result = new Bundle();
+        result.putLong("deadline", dndRecoveryDeadline);
+        return result;
     }
 
     private void rememberClockReceipt(NotificationPolicy.ClockAlert alert, long session) {
@@ -726,7 +790,7 @@ public final class SyncProvider extends ContentProvider {
     }
 
     private void notifyAt(Uri uri) {
-        context.getContentResolver().notifyChange(uri, null);
+        context.getContentResolver().notifyChange(uri, null, 0);
     }
 
     private static String bounded(Bundle extras, String key) {

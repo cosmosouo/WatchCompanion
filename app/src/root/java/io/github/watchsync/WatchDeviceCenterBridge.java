@@ -3,12 +3,9 @@ package io.github.watchsync;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.database.ContentObserver;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import java.lang.reflect.Method;
@@ -21,7 +18,6 @@ import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Shows the Galaxy Watch in HyperOS Fusion Device Center using Xiaomi Health's watch contract. */
@@ -35,7 +31,7 @@ final class WatchDeviceCenterBridge {
     static final int WATCH_ICON_HEIGHT = 40;
     private static final String WATCH_ICON_NAME = "ic_watch_outline";
     private static final String DEVICE_MODEL = "Galaxy Watch";
-    private static final long PUBLISH_INTERVAL_MS = 5_000L;
+    private static final long PUBLISH_INTERVAL_MS = 30_000L;
     private static final long FIND_RESULT_TIMEOUT_MS = WatchFindBridge.REPLY_TIMEOUT_MS + 500L;
 
     private static final Object PUBLISH_LOCK = new Object();
@@ -273,26 +269,20 @@ final class WatchDeviceCenterBridge {
         }
     }
 
-    private static void startPublisher(Context app, ClassLoader loader, SharedPreferences prefs) {
+    private static void startPublisher(WatchModule module, Context app, ClassLoader loader, SharedPreferences prefs) {
         ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread thread = new Thread(r, "WatchDeviceCenter");
             thread.setDaemon(true);
             return thread;
         });
-        worker.execute(() -> WatchModule.safely("publish watch device center", () -> publish(app, loader, prefs)));
-        worker.scheduleWithFixedDelay(
-            () -> WatchModule.safely("publish watch device center", () -> publish(app, loader, prefs)),
-            PUBLISH_INTERVAL_MS, PUBLISH_INTERVAL_MS, TimeUnit.MILLISECONDS);
-        try {
-            ContentObserver observer = new ContentObserver(new Handler(Looper.getMainLooper())) {
-                @Override public void onChange(boolean selfChange) {
-                    worker.execute(() -> WatchModule.safely("refresh watch device center", () -> publish(app, loader, prefs)));
-                }
-            };
-            app.getContentResolver().registerContentObserver(SyncProvider.WATCH_STATE_EVENT, false, observer);
-        } catch (RuntimeException failure) {
-            Log.d(TAG, "Unable to observe watch state for device center", failure);
-        }
+        var publisher = new ObservedRefresh(worker, app.getContentResolver(), SyncProvider.WATCH_STATE_EVENT, () -> {
+            publish(app, loader, prefs);
+            return PUBLISH_INTERVAL_MS;
+        });
+        module.keepPreferenceListener(prefs, (settings, key) -> {
+            if (key == null || Config.XIAOMI_DEVICE_CENTER.equals(key)) publisher.request();
+        });
+        publisher.request();
     }
 
     private static void invokeFindCallback(Object callback, int result) {
@@ -416,6 +406,6 @@ final class WatchDeviceCenterBridge {
         installGlobalHook(module, app, loader, prefs);
         if (!deviceProcess) return;
         installXmsServiceHooks(module, app, loader, prefs);
-        startPublisher(app, loader, prefs);
+        startPublisher(module, app, loader, prefs);
     }
 }

@@ -203,6 +203,7 @@ public final class UiChrome {
 
     /** Horological watch dial illustration with outer progress arcs for required companion apps. */
     public static final class WatchDialView extends View {
+        private static final int[] STRAP_LINES = {-45, -41, 41, 45};
         private final DesignTokens t;
         private final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final boolean[] installed;
@@ -247,8 +248,8 @@ public final class UiChrome {
             stroke(metal, 1.15f);
             canvas.drawRoundRect(-14.5f, -53f, 14.5f, 53f, 6f, 6f, pen);
             stroke(metal, 0.9f);
-            for (int y : new int[]{-45, -41, 41, 45}) {
-                canvas.drawLine(-9.5f, y, 9.5f, y, pen);
+            for (int line : STRAP_LINES) {
+                canvas.drawLine(-9.5f, line, 9.5f, line, pen);
             }
 
             // Crown & pusher

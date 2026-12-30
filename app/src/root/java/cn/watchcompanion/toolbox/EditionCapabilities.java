@@ -151,7 +151,9 @@ final class EditionCapabilities {
         // 2. 勿扰与模式
         boolean modesCat = WatchSyncFacade.isCategoryEnabled(WatchSyncFacade.CAT_MODES);
         boolean hasDndPolicy = WatchSyncFacade.hasDndPolicyAccess(activity);
-        String modesStatus = WatchSyncFacade.runtimeStatus(activity, "status_modes");
+        boolean dndEnabled = active && modesCat && WatchSyncFacade.isFeatureEnabled(WatchSyncFacade.KEY_DND, false);
+        String modesStatus = dndEnabled
+                ? WatchSyncFacade.dndStatusLabel(WatchSyncFacade.runtimeStatus(activity, "status_modes")) : "";
         LinearLayout modesCard = startCategoryCard(activity, page, u,
                 "勿扰与模式",
                 hasDndPolicy
@@ -161,7 +163,23 @@ final class EditionCapabilities {
                 modesStatus);
         if (modesCat) {
             addSyncToggle(activity, modesCard, u, WatchSyncFacade.KEY_DND, "勿扰模式双向同步",
-                    "同步勿扰开关与定时到期。请同时开启手表的「与手机同步勿扰」。", false, active && watchReady);
+                    "同步勿扰开关与定时到期。部分版本的三星智能穿戴不显示同步选项。", false, active && watchReady);
+            if (dndEnabled && watchReady && WatchSyncFacade.WATCH7_PLUGIN.equals(watchPlugin)) {
+                u.linkRow(modesCard, R.drawable.ic_update, "修复手表勿扰同步",
+                        WatchSyncFacade.dndSetupLabel(activity), () -> u.modal("开启手表端勿扰同步？",
+                                "请只连接一块 Watch7。将向手表发送开启同步的请求，再同步手机当前的勿扰状态。不会开启手机勿扰或更改睡眠计划。"
+                                + "\n\n仅本次发送。提交后请切换手机勿扰，在手表上检查实际效果。")
+                                .negative("取消", null)
+                                .positive("确认开启", () -> activity.toast(WatchSyncFacade.requestDndSetup(activity)
+                                        ? "已请求插件处理，请稍后检查手表" : "提交失败，请检查模块和同步开关"))
+                                .show());
+                boolean automatic = WatchSyncFacade.isFeatureEnabled(WatchSyncFacade.KEY_DND_RECOVERY, false);
+                if (hasDndPolicy || automatic) {
+                    u.linkRow(modesCard, R.drawable.ic_watch, "从手表补收勿扰（实验）",
+                            automatic ? "已开启低频自动查询 · 查看上次结果" : "手表切换后手机没跟随？尝试查询手表设置",
+                            () -> showDndRecovery(activity, u, hasDndPolicy));
+                }
+            }
             addSyncToggle(activity, modesCard, u, WatchSyncFacade.KEY_SLEEP_SCHEDULE,
                     "就寝时间表同步",
                     clockReady ? "将小米时钟就寝作息时间表同步至手表" : "需在 LSPosed 勾选小米时钟作用域",
@@ -359,6 +377,29 @@ final class EditionCapabilities {
                     CompanionUi.WRAP, CompanionUi.WRAP);
         }
         return card;
+    }
+
+    private static void showDndRecovery(MainActivity activity, CompanionUi ui, boolean hasAccess) {
+        UiOverlays.BottomSheet sheet = ui.sheet("从手表补收勿扰（实验）");
+        sheet.body.addView(ui.type("手机向 Watch7 查询设置，不发送手机的勿扰状态。只有手表上报新的勿扰指令，手机才会按原有规则处理。", 14, ui.muted, 400));
+        ui.gap(sheet.body, DesignTokens.SPACE_4);
+        TextView result = ui.type("请让手表保持想要的勿扰状态，再点「查询一次」", 14, ui.info, 500);
+        result.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        sheet.body.addView(result);
+        ui.gap(sheet.body, DesignTokens.SPACE_3);
+        View query = ui.button("查询一次", R.drawable.ic_update, true, () -> {
+            if (!WatchSyncFacade.requestDndRecovery(activity)) activity.toast("暂时无法查询，请检查勿扰权限或稍后再试");
+        });
+        query.setEnabled(hasAccess);
+        sheet.body.addView(query, CompanionUi.MATCH, CompanionUi.WRAP);
+        addSyncToggle(activity, sheet.body, ui, WatchSyncFacade.KEY_DND_RECOVERY, "低频自动补收",
+                hasAccess ? "同步空闲时最多每 10 分钟查询一次，可能增加耗电。手表电量不足 20%、电量未知或手机省电时暂停。"
+                        : "请先授予星表互联勿扰访问权限", false, hasAccess);
+        sheet.dialog.setOnShowListener(dialog -> {
+            Runnable stop = WatchSyncFacade.observeDndRecovery(activity, result::setText);
+            sheet.dialog.setOnDismissListener(closed -> stop.run());
+        });
+        sheet.show();
     }
 
     private static void addSyncToggle(MainActivity activity, LinearLayout card, CompanionUi u,

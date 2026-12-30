@@ -134,9 +134,10 @@ final class SamsungHealthHistory implements Application.ActivityLifecycleCallbac
     }
 
     private void onNativeWrite() {
-        if (!queued.compareAndSet(false, true)) return;
+        if (!active() || !queued.compareAndSet(false, true)) return;
         worker.schedule(() -> {
             queued.set(false);
+            if (!active()) return;
             observeRequests();
             try {
                 SyncProvider.call(app, "health_source_changed", null, null);

@@ -178,6 +178,10 @@ public final class WatchModule extends XposedModule {
         if ((pkg + ":persistent").equals(processName)) {
             if (WatchPlugins.isManager(pkg) && Config.trustedForSync(info, pkg)) {
                 installNotificationHooks(app, loader, prefs);
+                if (Watch7MediaRoutes.needsFallback(pkg, info.getLongVersionCode(), android.os.Build.VERSION.SDK_INT,
+                        permission -> app.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED)) {
+                    installFeature("Watch7 media route fallback", () -> Watch7MediaRoutes.install(this, loader));
+                }
             }
             return;
         }

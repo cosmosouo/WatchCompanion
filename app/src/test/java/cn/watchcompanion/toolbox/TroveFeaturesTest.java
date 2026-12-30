@@ -28,13 +28,17 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
+import java.net.ProtocolException;
 import java.net.URL;
+import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.security.cert.Certificate;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import javax.net.ssl.HttpsURLConnection;
@@ -70,11 +74,19 @@ public class TroveFeaturesTest {
         static byte[] payload;
         static long lastRangeStart = -1L;
         static boolean flipMeteredAfterFirstRead;
+        static Boolean meteredOnSecondRead;
+        static IOException readFailure;
+        static boolean returnWebPage;
+        static boolean ignoreRange;
 
         static void resetRange() {
             payload = null;
             lastRangeStart = -1L;
             flipMeteredAfterFirstRead = false;
+            meteredOnSecondRead = null;
+            readFailure = null;
+            returnWebPage = false;
+            ignoreRange = false;
         }
 
         @Implementation
@@ -86,7 +98,7 @@ public class TroveFeaturesTest {
         @Implementation
         protected static HttpsURLConnection openRange(String address, Catalog.Store mirror, long rangeStart, Map<String, String> extraHeaders) throws IOException {
             lastRangeStart = rangeStart;
-            return buildConn(address, rangeStart);
+            return buildConn(address, returnWebPage || ignoreRange ? 0 : rangeStart);
         }
 
         private static HttpsURLConnection buildConn(String address, long rangeStart) throws IOException {
@@ -95,8 +107,12 @@ public class TroveFeaturesTest {
             final int status = rangeStart > 0L ? 206 : 200;
             return new HttpsURLConnection(new URL(address)) {
                 @Override public int getResponseCode() { return status; }
+                @Override public String getHeaderField(String name) {
+                    return status == 206 && "Content-Range".equalsIgnoreCase(name)
+                            ? "bytes " + offset + "-" + (data.length - 1) + "/" + data.length : null;
+                }
                 @Override public long getContentLengthLong() { return data.length - offset; }
-                @Override public String getContentType() { return ApkProvider.TYPE; }
+                @Override public String getContentType() { return returnWebPage ? "Text/HTML; charset=UTF-8" : ApkProvider.TYPE; }
                 @Override public InputStream getInputStream() {
                     return new InputStream() {
                         private int pos = offset;
@@ -104,9 +120,14 @@ public class TroveFeaturesTest {
                         @Override public int read() {
                             return pos < data.length ? (data[pos++] & 0xFF) : -1;
                         }
-                        @Override public int read(byte[] b, int off, int len) {
+                        @Override public int read(byte[] b, int off, int len) throws IOException {
                             if (pos >= data.length) return -1;
-                            int maxChunk = flipMeteredAfterFirstRead && !deliveredOneChunk ? Math.min(4, data.length - pos) : (data.length - pos);
+                            if (meteredOnSecondRead != null && pos > offset) {
+                                NetworkMonitor.testMeteredOverride = meteredOnSecondRead;
+                                if (readFailure != null) throw readFailure;
+                                return -1;
+                            }
+                            int maxChunk = flipMeteredAfterFirstRead || meteredOnSecondRead != null ? Math.min(4, data.length - pos) : (data.length - pos);
                             int n = Math.min(len, maxChunk);
                             System.arraycopy(data, pos, b, off, n);
                             pos += n;
@@ -255,6 +276,11 @@ public class TroveFeaturesTest {
         // Verify Range header is sent when resuming on unmetered network
         RangeHttp.flipMeteredAfterFirstRead = false;
         NetworkMonitor.testMeteredOverride = Boolean.FALSE;
+        RangeHttp.returnWebPage = true;
+        IOException page = assertThrows(IOException.class, () -> transfers.resume(paused, monitor, (done, total) -> {}));
+        assertTrue(page.getMessage().contains("网页"));
+        assertEquals(4L, transfers.paused().done);
+        RangeHttp.returnWebPage = false;
         try {
             transfers.resume(paused, monitor, (done, total) -> {});
         } catch (IOException expectedInvalidApk) {
@@ -262,6 +288,173 @@ public class TroveFeaturesTest {
             assertTrue(expectedInvalidApk.getMessage().contains("无法识别签名完整的安装包"));
         }
         assertEquals(4L, RangeHttp.lastRangeStart);
+    }
+
+    @Test public void ignoredRangePreservesCheckpointUntilReplacementIsVerified() throws Exception {
+        Apps apps = new Apps(RuntimeEnvironment.getApplication());
+        NetworkMonitor monitor = new NetworkMonitor(apps.context);
+        monitor.setOnlyUnmeteredEnabled(true);
+        Transfers transfers = new Transfers(apps);
+        Transfers.Progress ignore = (done, total) -> {};
+        byte[] original = {1, 2, 3, 4, 5, 6, 7, 8};
+        String hash = Catalog.hex(MessageDigest.getInstance("SHA-256").digest(original));
+        Catalog.Release release = new Catalog.Release("2.0", "https://cdn.example.org/app.apk", hash, original.length, 200);
+        RangeHttp.payload = original;
+        RangeHttp.flipMeteredAfterFirstRead = true;
+        assertThrows(Transfers.PausedOnMeteredException.class,
+                () -> transfers.download(Catalog.OS, release, "test", monitor, ignore));
+        prefs.edit().putLong("paused.size", -1L).commit();
+        Transfers.PausedDownload paused = transfers.paused();
+        assertEquals(4, paused.done);
+        File directory = ApkProvider.directory(apps.context);
+        File part = new File(directory, paused.fileName);
+        Map<String, ?> checkpoint = prefs.getAll();
+        RangeHttp.flipMeteredAfterFirstRead = false;
+        NetworkMonitor.testMeteredOverride = false;
+        RangeHttp.ignoreRange = true;
+        RangeHttp.payload = new byte[original.length];
+        RangeHttp.meteredOnSecondRead = false;
+        RangeHttp.readFailure = new ProtocolException("unexpected end of stream");
+        assertSame(RangeHttp.readFailure, assertThrows(IOException.class,
+                () -> transfers.resume(paused, monitor, ignore)));
+        assertEquals(4, RangeHttp.lastRangeStart);
+        assertArrayEquals(Arrays.copyOf(original, 4), Files.readAllBytes(part.toPath()));
+
+        RangeHttp.meteredOnSecondRead = true;
+        Transfers.PausedOnMeteredException pause = assertThrows(Transfers.PausedOnMeteredException.class,
+                () -> transfers.resume(paused, monitor, ignore));
+        assertEquals(4, pause.paused.done);
+        assertEquals(-1, pause.paused.size);
+        NetworkMonitor.testMeteredOverride = false;
+        RangeHttp.meteredOnSecondRead = null;
+        RangeHttp.readFailure = null;
+        assertThrows(CancellationException.class, () -> transfers.resume(paused, monitor, (done, total) -> {
+            if (done == original.length) throw new CancellationException();
+        }));
+        IOException digest = assertThrows(IOException.class, () -> transfers.resume(paused, monitor, ignore));
+        assertTrue(digest.getMessage().contains("摘要不匹配"));
+        RangeHttp.payload = original;
+        IOException invalid = assertThrows(IOException.class, () -> transfers.resume(paused, monitor, ignore));
+        assertTrue(invalid.getMessage().contains("无法识别签名完整的安装包"));
+        assertEquals(checkpoint, prefs.getAll());
+        assertArrayEquals(new File[]{part}, directory.listFiles());
+        assertArrayEquals(Arrays.copyOf(original, 4), Files.readAllBytes(part.toPath()));
+        assertNull(transfers.pending());
+        transfers.discardPaused();
+        assertFalse(part.exists());
+        assertNull(transfers.paused());
+    }
+
+    @Test public void waitingForUnmeteredShowsZeroDownloadedWithoutChangingUnknownSizes() throws Exception {
+        Apps apps = new Apps(RuntimeEnvironment.getApplication());
+        NetworkMonitor monitor = new NetworkMonitor(apps.context);
+        monitor.setOnlyUnmeteredEnabled(true);
+        NetworkMonitor.testMeteredOverride = true;
+        Transfers transfers = new Transfers(apps);
+        Catalog.Release release = new Catalog.Release("2.0", "https://cdn.example.org/app.apk", "", 2048, 200);
+        assertThrows(Transfers.PausedOnMeteredException.class,
+                () -> transfers.download(Catalog.OS, release, "test", monitor, (done, total) -> {}));
+        launch();
+        assertNotNull(findContains(root(), "0 B / 2 KB"));
+        assertEquals("未知大小", NetworkMonitor.formatBytes(0));
+        assertEquals("未知大小", NetworkMonitor.formatBytes(-1));
+    }
+
+    @Test public void meteredReadFailureAndShortResumePreserveFlushedBytes() throws Exception {
+        RangeHttp.payload = new byte[16];
+        RangeHttp.meteredOnSecondRead = true;
+        RangeHttp.readFailure = new ProtocolException("unexpected end of stream");
+        Apps apps = new Apps(RuntimeEnvironment.getApplication());
+        NetworkMonitor monitor = new NetworkMonitor(apps.context);
+        monitor.setOnlyUnmeteredEnabled(true);
+        Transfers transfers = new Transfers(apps);
+        Catalog.Release release = new Catalog.Release("2.0", "https://cdn.example.org/app.apk", "", 16, 200);
+        Transfers.PausedOnMeteredException first = assertThrows(Transfers.PausedOnMeteredException.class,
+                () -> transfers.download(Catalog.OS, release, "test", monitor, (done, total) -> {}));
+        assertEquals(4, first.paused.done);
+        assertNull(transfers.pending());
+        NetworkMonitor.testMeteredOverride = false;
+        RangeHttp.readFailure = null;
+        Transfers.PausedOnMeteredException second = assertThrows(Transfers.PausedOnMeteredException.class,
+                () -> transfers.resume(first.paused, monitor, (done, total) -> {}));
+        assertEquals(4, RangeHttp.lastRangeStart);
+        assertEquals(8, second.paused.done);
+        assertEquals(8, new Transfers(apps).paused().done);
+        assertNull(transfers.pending());
+        transfers.discardPaused();
+    }
+
+    @Test public void cancellationDuringBlockedReadWinsOverMeteredPause() throws Exception {
+        RangeHttp.payload = new byte[16];
+        RangeHttp.meteredOnSecondRead = true;
+        RangeHttp.readFailure = new ProtocolException("unexpected end of stream");
+        Apps apps = new Apps(RuntimeEnvironment.getApplication());
+        NetworkMonitor monitor = new NetworkMonitor(apps.context);
+        monitor.setOnlyUnmeteredEnabled(true);
+        Transfers transfers = new Transfers(apps);
+        Catalog.Release release = new Catalog.Release("2.0", "https://cdn.example.org/app.apk", "", 16, 200);
+        assertThrows(CancellationException.class,
+                () -> transfers.download(Catalog.OS, release, "test", monitor, (done, total) -> {
+                    if (monitor.isMetered()) throw new CancellationException();
+                }));
+        assertNull(transfers.paused());
+        assertNull(transfers.pending());
+    }
+
+    @Test public void readFailureDoesNotPauseOnUnmeteredNetworkCancellationOrDisabledPolicy() throws Exception {
+        RangeHttp.payload = new byte[16];
+        Apps apps = new Apps(RuntimeEnvironment.getApplication());
+        NetworkMonitor monitor = new NetworkMonitor(apps.context);
+        Transfers transfers = new Transfers(apps);
+        Catalog.Release release = new Catalog.Release("2.0", "https://cdn.example.org/app.apk", "", 16, 200);
+        monitor.setOnlyUnmeteredEnabled(true);
+        RangeHttp.meteredOnSecondRead = false;
+        RangeHttp.readFailure = new ProtocolException("unexpected end of stream");
+        Transfers.Progress ignore = (done, total) -> {};
+        assertSame(RangeHttp.readFailure, assertThrows(IOException.class,
+                () -> transfers.download(Catalog.OS, release, "test", monitor, ignore)));
+        RangeHttp.meteredOnSecondRead = true;
+        RangeHttp.readFailure = new InterruptedIOException("cancelled");
+        assertSame(RangeHttp.readFailure, assertThrows(IOException.class,
+                () -> transfers.download(Catalog.OS, release, "test", monitor, ignore)));
+        NetworkMonitor.testMeteredOverride = false;
+        monitor.setOnlyUnmeteredEnabled(false);
+        RangeHttp.readFailure = new ProtocolException("unexpected end of stream");
+        assertSame(RangeHttp.readFailure, assertThrows(IOException.class,
+                () -> transfers.download(Catalog.OS, release, "test", monitor, ignore)));
+        assertNull(transfers.paused());
+        assertNull(transfers.pending());
+    }
+
+    @Test public void resumeValidatesRangeBeforeAppending() throws Exception {
+        assertEquals(32L, Transfers.rangeTotal("bytes 4-31/32", 4, 28, -1));
+        assertEquals(32L, Transfers.rangeTotal("bytes 4-31/*", 4, -1, 32));
+        for (String header : new String[]{null, "bytes 0-31/32", "bytes 4-28/32", "bytes 4-32/33",
+                "bytes 4-31/99999999999999999999999"}) {
+            assertThrows(IOException.class, () -> Transfers.rangeTotal(header, 4, 28, 32));
+        }
+        assertThrows(IOException.class, () -> Transfers.rangeTotal("bytes 4-31/32", 4, 27, 32));
+    }
+
+    @Test public void completedPausedDownloadChecksDigestWithoutAnotherRangeRequest() throws Exception {
+        RangeHttp.payload = new byte[]{1, 2, 3, 4};
+        RangeHttp.flipMeteredAfterFirstRead = true;
+        Apps apps = new Apps(RuntimeEnvironment.getApplication());
+        NetworkMonitor monitor = new NetworkMonitor(apps.context);
+        monitor.setOnlyUnmeteredEnabled(true);
+        NetworkMonitor.testMeteredOverride = false;
+        Transfers transfers = new Transfers(apps);
+        Catalog.Release release = new Catalog.Release("2.0", "https://cdn.example.org/app.apk",
+                "00000000000000000000000000000000", 4, 200);
+        Transfers.PausedOnMeteredException pause = assertThrows(Transfers.PausedOnMeteredException.class,
+                () -> transfers.download(Catalog.OS, release, "test", monitor, (done, total) -> {}));
+        assertEquals(4, pause.paused.done);
+        NetworkMonitor.testMeteredOverride = false;
+        IOException failure = assertThrows(IOException.class,
+                () -> transfers.resume(pause.paused, monitor, (done, total) -> {}));
+        assertTrue(failure.getMessage().contains("摘要不匹配"));
+        assertEquals(-1L, RangeHttp.lastRangeStart);
+        transfers.discardPaused();
     }
 
     @Test

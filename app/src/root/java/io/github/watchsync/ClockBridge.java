@@ -34,6 +34,7 @@ final class ClockBridge {
     private final ClassLoader loader;
     private final SharedPreferences prefs;
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
+    private final ObservedRefresh commandPoll;
     private final Handler main = new Handler(Looper.getMainLooper());
     private ScheduledFuture<?> pending;
     private final SharedPreferences.OnSharedPreferenceChangeListener preferenceListener = (p, key) -> refresh();
@@ -60,6 +61,12 @@ final class ClockBridge {
         this.context = context;
         this.loader = loader;
         this.prefs = prefs;
+        commandPoll = new ObservedRefresh(worker, callback -> {
+            context.getContentResolver().registerContentObserver(SyncProvider.COMMAND_EVENT, false, observe(() -> {
+                callback.run();
+                refresh();
+            }));
+        }, this::checkCommands);
         alarmIdentity = new AlarmIdentity(context.getSharedPreferences("watchsync_alarm_identity", Context.MODE_PRIVATE));
     }
 
@@ -68,24 +75,20 @@ final class ClockBridge {
         resolver.registerContentObserver(ALARMS, true, observe(this::refresh));
         resolver.registerContentObserver(WAKE_ALARMS, true, observe(this::refresh));
         resolver.registerContentObserver(WorldClockBridge.CITIES, true, observe(this::refresh));
-        try {
-            resolver.registerContentObserver(SyncProvider.COMMAND_EVENT, false, observe(() ->
-                worker.execute(() -> {
-                    processCommands();
-                    refresh();
-                })));
-        } catch (RuntimeException e) {
-            Log.w("WatchSync", "Unable to observe module state from Clock", e);
-        }
         prefs.registerOnSharedPreferenceChangeListener(preferenceListener);
-        worker.scheduleWithFixedDelay(() -> {
-            flushEvents();
-            if (Config.enabled(prefs, Config.ALARMS, false) || Config.enabled(prefs, Config.BEDTIME, false)
-                    || Config.enabled(prefs, Config.TIMERS, false)) {
-                processCommands();
-            }
-        }, 5, 5, TimeUnit.SECONDS);
+        commandPoll.request();
         refresh();
+    }
+
+    private long checkCommands() {
+        flushEvents();
+        if (Config.enabled(prefs, Config.ALARMS, false) || Config.enabled(prefs, Config.BEDTIME, false)
+                || Config.enabled(prefs, Config.TIMERS, false)) {
+            processCommands();
+            return ObservedRefresh.RETRY_MS;
+        }
+        return pendingRingEvent != null || pendingTimerEvent != null || ringingAlarm != null || ringingTimer != null
+                ? ObservedRefresh.RETRY_MS : 15_000;
     }
 
     synchronized void refresh() {
@@ -330,6 +333,7 @@ final class ClockBridge {
         if ("ring".equals(kind)) pendingRingEvent = value;
         else pendingTimerEvent = value;
         flushEvents();
+        if (pendingRingEvent != null || pendingTimerEvent != null) commandPoll.request();
     }
 
     private void flushEvents() {
