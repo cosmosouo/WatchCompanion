@@ -31,7 +31,6 @@ public final class UiControls {
     private static final Typeface SANS_BASE = Typeface.create("sans-serif", Typeface.NORMAL);
     private static final Typeface SANS_MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
     private static final Typeface SANS_BOLD = Typeface.create("sans-serif", Typeface.BOLD);
-    private static final Typeface MONO_SEMIBOLD = Typeface.create(Typeface.MONOSPACE, 600, false);
     private static final ConcurrentHashMap<Integer, Typeface> SANS_WEIGHT_CACHE = new ConcurrentHashMap<>();
     public final DesignTokens t;
 
@@ -76,7 +75,15 @@ public final class UiControls {
     }
 
     public TextView text(String value, int spSize, int color, int weight) {
-        TextView view = new TextView(t.context, null, 0, R.style.CompanionText);
+        return text(value, spSize, color, weight, R.style.CompanionText);
+    }
+
+    public TextView description(String value, int spSize) {
+        return text(value, spSize, t.textSecondary, 400, R.style.CompanionDescription);
+    }
+
+    private TextView text(String value, int spSize, int color, int weight, int style) {
+        TextView view = new TextView(t.context, null, 0, style);
         view.setText(value);
         view.setTextSize(spSize);
         view.setTextColor(color);
@@ -103,14 +110,6 @@ public final class UiControls {
         TextView view = text(value, spSize, color, 500);
         view.setTypeface(Typeface.MONOSPACE);
         view.setFontFeatureSettings("tnum");
-        return view;
-    }
-
-    public TextView displayNumber(String value) {
-        TextView view = mono(value, 40, t.textPrimary);
-        view.setTypeface(MONO_SEMIBOLD);
-        view.setLetterSpacing(0f);
-        view.setLineSpacing(0f, 1.0f);
         return view;
     }
 
@@ -287,7 +286,7 @@ public final class UiControls {
         labels.addView(text(title, 15, t.textPrimary, 550));
         if (detail != null && !detail.isEmpty()) {
             gap(labels, 2);
-            labels.addView(text(detail, 13, t.textSecondary, 400));
+            labels.addView(description(detail, 13));
         }
         gap(item, DesignTokens.SPACE_2);
         item.addView(icon(R.drawable.ic_arrow, 14, t.textTertiary), t.dp(14), t.dp(14));
@@ -359,7 +358,7 @@ public final class UiControls {
         copy.addView(text(title, 15, t.textPrimary, 550));
         if (summary != null && !summary.isEmpty()) {
             gap(copy, 2);
-            copy.addView(text(summary, 12, t.textSecondary, 400));
+            copy.addView(description(summary, 12));
         }
         gap(container, DesignTokens.SPACE_3);
 

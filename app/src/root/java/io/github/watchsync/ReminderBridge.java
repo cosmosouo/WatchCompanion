@@ -92,7 +92,7 @@ final class ReminderBridge {
                     "sendConditionPreset", Context.class);
             if (presets.getReturnType() != void.class) return;
             module.hook(presets).intercept(chain -> {
-                if (Config.enabled(options, Config.TODOS, false) && usesNotes(factory)) return null;
+                if (Config.SyncCategory.NOTIFICATIONS.enabled(options) && usesNotes(factory)) return null;
                 return chain.proceed();
             });
         });
@@ -183,13 +183,12 @@ final class ReminderBridge {
         };
         main.post(registerObserver);
         module.keepPreferenceListener(options, (prefs, key) -> {
-            if (Config.TODOS.equals(key) || Config.TODO_WRITES.equals(key)
-                    || Config.SyncCategory.NOTIFICATIONS.key.equals(key)) schedule.run();
+            if (Config.SyncCategory.NOTIFICATIONS.key.equals(key)) schedule.run();
         });
         main.postDelayed(new Runnable() {
             @Override public void run() {
                 registerObserver.run();
-                if (Config.enabled(options, Config.TODOS, false)) refresh.run();
+                if (Config.SyncCategory.NOTIFICATIONS.enabled(options)) refresh.run();
                 main.postDelayed(this, TodoRefresh.CHECK_MS);
             }
         }, TodoRefresh.CHECK_MS);
@@ -256,7 +255,7 @@ final class ReminderBridge {
                 TodoPolicy.SyncStamp stamp = TodoPolicy.readSyncStamp(item);
                 if (TodoPolicy.validKey(stamp.key())) watch.put(stamp.key(), stamp);
             }
-            boolean writable = Config.enabled(options, Config.TODO_WRITES, false);
+            boolean writable = Config.SyncCategory.NOTIFICATIONS.enabled(options);
             long stopBy = SystemClock.elapsedRealtime() + 6_000;
             List<Object> publish = new ArrayList<>();
             List<String> delete = new ArrayList<>();
@@ -678,7 +677,7 @@ final class ReminderBridge {
     }
 
     private IBinder endpoint() {
-        if (!Config.enabled(options, Config.TODOS, false)) return null;
+        if (!Config.SyncCategory.NOTIFICATIONS.enabled(options)) return null;
         try {
             Bundle response = SyncProvider.call(app, "todo_endpoint", null, null);
             return response == null ? null : response.getBinder("notes");

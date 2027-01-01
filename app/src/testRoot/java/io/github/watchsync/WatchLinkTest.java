@@ -5,6 +5,16 @@ import java.util.Set;
 import org.junit.Test;
 
 public class WatchLinkTest {
+    @Test public void watchNameRequiresASingleNamedNode() {
+        class Node {
+            public String getDisplayName() { return "  运动手表  "; }
+        }
+        assertEquals("运动手表", WearWire.singleNodeName(Set.of(new Node())));
+        assertEquals("", WearWire.singleNodeName(Set.of(new Node(), new Node())));
+        assertEquals("", WearWire.singleNodeName(Set.of(new Object())));
+        assertEquals("", WearWire.singleNodeName(Set.of()));
+    }
+
     @Test public void liveLinkReflectsOnlyKnownFreshPluginStates() {
         assertEquals("connected", WatchLink.freshState("connected", 2000, 4000));
         assertEquals("disconnected", WatchLink.freshState("disconnected", 2000, 4000));

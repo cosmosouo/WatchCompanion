@@ -210,8 +210,7 @@ final class XiaomiScaleSource {
         Object database = dbInstance.invoke(companion);
         if (database == null) throw new IllegalStateException("Weight data unavailable");
         List<?> records = measurements(database, scales.devices());
-        boolean includeComposition = (choice.getInt("mask") & ScaleExchange.COMPOSITION) != 0
-            && options.getBoolean(Config.SCALE_COMPOSITION, true);
+        boolean includeComposition = (choice.getInt("mask") & ScaleExchange.COMPOSITION) != 0;
         var page = new ArrayList<Bundle>();
         boolean readable = false;
         for (int index = records.size() - 1; index >= 0; index--) {

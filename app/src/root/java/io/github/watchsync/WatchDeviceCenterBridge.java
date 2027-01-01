@@ -14,7 +14,6 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -73,25 +72,7 @@ final class WatchDeviceCenterBridge {
     }
 
     private static XiaomiHealthDeviceList.WatchDeviceState queryState(Context app) {
-        Bundle battery = null;
-        Bundle link = null;
-        try {
-            battery = SyncProvider.call(app, "get_watch_battery", null, null);
-        } catch (RuntimeException ignored) { }
-        try {
-            link = SyncProvider.call(app, "health_connection", null, null);
-        } catch (RuntimeException ignored) { }
-        boolean batteryConnected = battery != null && battery.getBoolean("connected", false);
-        int batteryLevel = battery == null ? -1 : battery.getInt("level", -1);
-        String rawName = battery == null ? null : battery.getString("name");
-        long updatedAt = battery == null ? 0L : battery.getLong("updated_at", 0L);
-        boolean linkConnected = link != null && link.getBoolean("connected", false);
-        boolean linkKnown = link != null && link.getString("label") != null && !link.getString("label").isEmpty();
-        boolean zh = Locale.getDefault().getLanguage().startsWith("zh");
-        return XiaomiHealthDeviceList.resolveDeviceState(
-            batteryConnected, batteryLevel, rawName, updatedAt,
-            linkConnected, linkKnown, System.currentTimeMillis(),
-            zh ? "已连接" : "Connected", zh ? "未连接" : "Disconnected");
+        return XiaomiHealthDeviceList.queryState(app, null);
     }
 
     private static boolean enabled(SharedPreferences prefs) {
@@ -275,7 +256,8 @@ final class WatchDeviceCenterBridge {
             thread.setDaemon(true);
             return thread;
         });
-        var publisher = new ObservedRefresh(worker, app.getContentResolver(), SyncProvider.WATCH_STATE_EVENT, () -> {
+        var events = ObservedRefresh.observe(app.getContentResolver(), SyncProvider.WATCH_STATE_EVENT);
+        var publisher = new ObservedRefresh(worker, events, () -> {
             publish(app, loader, prefs);
             return PUBLISH_INTERVAL_MS;
         });

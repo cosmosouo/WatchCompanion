@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.provider.Settings;
 import android.service.notification.StatusBarNotification;
+import java.util.function.Predicate;
 
 final class NotificationPolicy {
     static final String XIAOMI_ALARM_CHANNEL = "channel_id_deskclock_alarm";
@@ -86,42 +87,30 @@ final class NotificationPolicy {
             && now - postedAt <= CLOCK_ALERT_MAX_AGE_MS;
     }
 
-    static boolean allows(StatusBarNotification notification, SharedPreferences prefs) {
-        return notification == null || allows(notification.getPackageName(), clockAlert(notification), prefs);
-    }
-
-    static boolean allows(String pkg, ClockAlert clockAlert, SharedPreferences prefs) {
-        if (pkg == null || prefs == null) return true;
-        String key = notificationKey(pkg);
-        if (key != null && Config.categoryOf(key).enabled(prefs) && !prefs.getBoolean(key, true)) return false;
-        if (nativeReplaces(pkg, clockAlert, prefs)) return false;
-        return true;
-    }
-
-    /** The Xiaomi notification never reaches the watch once its native sync is enabled. */
-    private static boolean nativeReplaces(String pkg, ClockAlert clockAlert, SharedPreferences prefs) {
-        if (Config.CLOCK.equals(pkg) && clockAlert != null) {
-            return switch (clockAlert) {
-                case RING -> Config.enabled(prefs, Config.ALARMS, false) && Config.enabled(prefs, Config.RING, false);
-                case WAKE -> Config.enabled(prefs, Config.BEDTIME, false) && Config.enabled(prefs, Config.RING, false);
-                case TIMER -> Config.enabled(prefs, Config.TIMERS, false);
-            };
-        }
-        return switch (pkg) {
-            case "com.android.mms", "com.google.android.apps.messaging" -> Config.enabled(prefs, Config.SMS, false);
-            case "com.android.calendar", "com.xiaomi.calendar", "com.google.android.calendar" ->
-                Config.enabled(prefs, Config.EVENTS, true);
-            case Config.NOTES_APP -> Config.enabled(prefs, Config.TODOS, false);
+    static boolean allows(Context app, StatusBarNotification notification, SharedPreferences prefs) {
+        if (notification == null) return true;
+        return allows(notification.getPackageName(), clockAlert(notification), prefs, category -> switch (category) {
+            case MESSAGES -> MessagesBridge.canUseStockSms(app);
+            case CALENDAR -> CalendarBridge.canRead(app);
+            case NOTIFICATIONS -> WatchSyncFacade.isTodoReady(app);
             default -> false;
-        };
+        });
     }
 
-    private static String notificationKey(String pkg) {
-        return switch (pkg) {
-            case "com.android.mms", "com.google.android.apps.messaging" -> Config.MSG;
-            case "com.android.calendar", "com.xiaomi.calendar", "com.google.android.calendar" -> Config.CALENDAR;
-            case Config.NOTES_APP -> Config.NOTES;
+    static boolean allows(String pkg, ClockAlert clockAlert, SharedPreferences prefs,
+                          Predicate<Config.SyncCategory> available) {
+        if (pkg == null || prefs == null) return true;
+        if (Config.CLOCK.equals(pkg) && clockAlert != null) {
+            String key = clockAlert == ClockAlert.TIMER ? Config.TIMERS : Config.ALARMS;
+            return !Config.enabled(prefs, key, false);
+        }
+        Config.SyncCategory category = switch (pkg) {
+            case "com.android.mms", "com.google.android.apps.messaging" -> Config.SyncCategory.MESSAGES;
+            case Config.CALENDAR_APP, "com.xiaomi.calendar", "com.google.android.calendar" -> Config.SyncCategory.CALENDAR;
+            case Config.NOTES_APP -> Config.SyncCategory.NOTIFICATIONS;
             default -> null;
         };
+        // Keep ordinary notifications available until the native route can replace them.
+        return category == null || !category.enabled(prefs) || !available.test(category);
     }
 }

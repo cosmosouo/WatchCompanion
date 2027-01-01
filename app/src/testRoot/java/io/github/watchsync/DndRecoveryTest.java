@@ -128,6 +128,30 @@ public class DndRecoveryTest {
         assertFalse(recovery.ready(true, interval * 2 + 121));
     }
 
+    @Test public void changingSpeedUsesTheLastActivityWithoutResettingTheTimer() {
+        recovery.postpone(100);
+        assertFalse(recovery.ready(true, 120_100));
+        recovery.setFast(true);
+        assertNull(recovery.begin("one", true, 120_099));
+        var query = recovery.begin("one", true, 120_100);
+        assertNotNull(query);
+        assertFalse(recovery.ready(true, 300_000));
+        assertTrue(recovery.finish(query));
+        assertTrue(recovery.ready(true, 240_100));
+        recovery.setFast(false);
+        assertFalse(recovery.ready(true, 720_099));
+        assertTrue(recovery.ready(true, 720_100));
+    }
+
+    @Test public void fastRecoveryStillDefersAfterWatchActivityAndManualQueries() {
+        recovery.setFast(true);
+        assertNotNull(recovery.begin("one", false, 100));
+        assertTrue(recovery.cancel(500));
+        assertNull(recovery.begin("one", false, 15_099));
+        assertFalse(recovery.ready(true, 120_499));
+        assertTrue(recovery.ready(true, 120_500));
+    }
+
     @Test public void automaticQueriesNeedRecentConnectedBatteryAndAtLeastTwentyPercent() {
         assertTrue(DndRecovery.batteryReady(true, 20, WALL, WALL));
         assertFalse(DndRecovery.batteryReady(true, 19, WALL, WALL));

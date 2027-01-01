@@ -271,12 +271,12 @@ final class MessagesBridge {
         });
         watchRefresh = () -> handler.post(refresh);
         module.keepPreferenceListener(prefs, (changed, key) -> {
-            if (Config.SMS.equals(key) || Config.SyncCategory.MESSAGES.key.equals(key)) handler.post(refresh);
+            if (Config.SyncCategory.MESSAGES.key.equals(key)) handler.post(refresh);
         });
         if (protectWatchAppTray(prefs)) handler.postDelayed(refresh, 3500);
         WatchModule.safely("observe watch SMS permissions", () -> context.getContentResolver()
             .registerContentObserver(SyncProvider.PHONE_EVENT, false, ClockBridge.observe(() -> {
-                if (Config.enabled(prefs, Config.SMS, false)) handler.post(refresh);
+                if (Config.SyncCategory.MESSAGES.enabled(prefs)) handler.post(refresh);
             })));
         try {
             Class<?> store = Reflect.type(loader,
@@ -284,7 +284,7 @@ final class MessagesBridge {
             module.hook(Reflect.method(store, "makePendingIntent", long.class)).intercept(chain -> {
                 Object original = chain.proceed();
                 if (!(original instanceof Intent intent)) return original;
-                if (!Config.enabled(prefs, Config.SMS, false) || !canUseStockSms(context)) return original;
+                if (!nativeReady(context, prefs)) return original;
                 var component = intent.getComponent();
                 if (component != null && XIAOMI_MESSAGES.equals(component.getPackageName())) return original;
                 long threadId = ((Number) chain.getArg(0)).longValue();
@@ -309,7 +309,7 @@ final class MessagesBridge {
     private static boolean protectWatchAppTray(SharedPreferences prefs) {
         return shouldProtectWatchMessagesApp(
             ShmCompat.isNonSamsungHost(android.os.Build.MANUFACTURER),
-            Config.enabled(prefs, Config.SMS, false));
+            Config.SyncCategory.MESSAGES.enabled(prefs));
     }
 
     private static boolean samsungMessaging(Context context) {
@@ -321,7 +321,7 @@ final class MessagesBridge {
     }
 
     private static boolean nativeReady(Context context, SharedPreferences prefs) {
-        return Config.enabled(prefs, Config.SMS, false) && canUseStockSms(context);
+        return Config.SyncCategory.MESSAGES.enabled(prefs) && canUseStockSms(context);
     }
 
     static boolean canUseStockSms(Context context) {

@@ -66,26 +66,34 @@ final class XiaomiHealthDeviceList {
     }
 
     private static WatchDeviceState queryState(Context app) {
+        return queryState(app, WatchDeviceImage.REQUEST);
+    }
+
+    static WatchDeviceState queryState(Context app, String imageRequest) {
         Bundle battery = null;
-        Bundle link = null;
         try {
-            battery = SyncProvider.call(app, "get_watch_battery", WatchDeviceImage.REQUEST, null);
+            battery = SyncProvider.call(app, "get_watch_battery", imageRequest, null);
         } catch (RuntimeException ignored) { }
-        try {
-            link = SyncProvider.call(app, "health_connection", null, null);
-        } catch (RuntimeException ignored) { }
+        String link = battery == null ? null : battery.getString("link_state");
+        if (link == null) {
+            // An older provider may still be serving the separate connection endpoint during upgrade.
+            try {
+                Bundle legacy = SyncProvider.call(app, "health_connection", null, null);
+                if (legacy != null && legacy.getString("label") != null) {
+                    link = legacy.getBoolean("connected") ? "connected" : "unavailable";
+                }
+            } catch (RuntimeException ignored) { }
+        }
         boolean batteryConnected = battery != null && battery.getBoolean("connected", false);
         int batteryLevel = battery == null ? -1 : battery.getInt("level", -1);
         String rawName = battery == null ? null : battery.getString("name");
         long updatedAt = battery == null ? 0L : battery.getLong("updated_at", 0L);
-        boolean linkConnected = link != null && link.getBoolean("connected", false);
-        boolean linkKnown = link != null && link.getString("label") != null && !link.getString("label").isEmpty();
         boolean zh = Locale.getDefault().getLanguage().startsWith("zh");
         String connectedLabel = zh ? "已连接" : "Connected";
         String disconnectedLabel = zh ? "未连接" : "Disconnected";
         return resolveDeviceState(
             batteryConnected, batteryLevel, rawName, updatedAt,
-            linkConnected, linkKnown, System.currentTimeMillis(),
+            "connected".equals(link), link != null, System.currentTimeMillis(),
             connectedLabel, disconnectedLabel
         );
     }

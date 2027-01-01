@@ -1,13 +1,16 @@
 package io.github.watchsync;
 
 import android.app.Activity;
+import android.app.Application;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -19,7 +22,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 /** Adds a local status chip to Xiaomi Health's Devices screen. */
-final class XiaomiHealthIndicator {
+final class XiaomiHealthIndicator implements Application.ActivityLifecycleCallbacks {
     private static final String HOST = "com.xiaomi.fitness.main.MainActivity";
     private static final String TAB = "com.xiaomi.fitness.main.export.MainTab";
     private final SharedPreferences preferences;
@@ -34,10 +37,17 @@ final class XiaomiHealthIndicator {
         this.preferences = preferences;
     }
 
-    static void install(WatchModule module, ClassLoader loader, SharedPreferences prefs)
-            throws ReflectiveOperationException {
-        Class<?> activity = Reflect.type(loader, HOST);
-        Class<?> tabClass = Reflect.type(loader, TAB);
+    static void install(Application app, SharedPreferences prefs) {
+        app.registerActivityLifecycleCallbacks(new XiaomiHealthIndicator(prefs));
+    }
+
+    private static boolean isDevicesTab(Activity activity) throws ReflectiveOperationException {
+        // Mi Fitness builds its tab list after the module is installed. Prefer the live device header.
+        int addId = activity.getResources().getIdentifier("header_view_iv_add", "id", activity.getPackageName());
+        View add = addId == 0 ? null : activity.findViewById(addId);
+        if (add != null) return add.isShown() && add.getGlobalVisibleRect(new Rect());
+
+        Class<?> tabClass = Reflect.type(activity.getClassLoader(), TAB);
         int deviceIndex;
         try {
             Object companion = Reflect.field(tabClass, "INSTANCE").get(null);
@@ -45,23 +55,12 @@ final class XiaomiHealthIndicator {
         } catch (NoSuchFieldException unavailable) {
             deviceIndex = (Integer) Reflect.method(tabClass, "getINDEX_DEVICE").invoke(null);
         }
-        final int tabIndex = deviceIndex;
-        var currentTab = Reflect.field(activity, "mCurrentTab");
-        var instance = new XiaomiHealthIndicator(prefs);
-        module.hook(Reflect.method(activity, "onResume")).intercept(chain -> {
-            Object result = chain.proceed();
-            Activity host = (Activity) chain.getThisObject();
-            instance.resume(host, () -> currentTab.getInt(host) == tabIndex);
-            return result;
-        });
-        module.hook(Reflect.method(activity, "onPause")).intercept(chain -> {
-            instance.pause((Activity) chain.getThisObject());
-            return chain.proceed();
-        });
+        return Reflect.field(activity.getClass(), "mCurrentTab").getInt(activity) == deviceIndex;
     }
 
-    private void resume(Activity activity, TabCheck devicesTab) {
-        if (owner != null) pause(owner);
+    @Override public void onActivityResumed(Activity activity) {
+        if (!HOST.equals(activity.getClass().getName())) return;
+        if (owner != null) onActivityPaused(owner);
         owner = activity;
         refresh = worker.scheduleWithFixedDelay(() -> {
             Bundle info = null;
@@ -73,7 +72,7 @@ final class XiaomiHealthIndicator {
             main.post(() -> {
                 if (owner != activity) return;
                 WatchModule.safely("update Xiaomi Health indicator", () -> {
-                    if (snapshot != null && devicesTab.isDevicesTab()) {
+                    if (snapshot != null && isDevicesTab(activity)) {
                         show(activity, snapshot.getString("label"), snapshot.getBoolean("connected"));
                     } else {
                         hide();
@@ -83,7 +82,7 @@ final class XiaomiHealthIndicator {
         }, 0, 4, TimeUnit.SECONDS);
     }
 
-    private void pause(Activity activity) {
+    @Override public void onActivityPaused(Activity activity) {
         if (owner != activity) return;
         if (refresh != null) refresh.cancel(false);
         refresh = null;
@@ -91,26 +90,35 @@ final class XiaomiHealthIndicator {
         hide();
     }
 
+    @Override public void onActivityCreated(Activity activity, Bundle state) { }
+    @Override public void onActivityStarted(Activity activity) { }
+    @Override public void onActivityStopped(Activity activity) { }
+    @Override public void onActivitySaveInstanceState(Activity activity, Bundle state) { }
+    @Override public void onActivityDestroyed(Activity activity) { }
+
     private void show(Activity activity, String text, boolean connected) {
         if (text == null || text.isEmpty()) {
             hide();
             return;
         }
         if (indicator == null) {
-            View view = activity.findViewById(android.R.id.content);
+            View view = activity.getWindow().getDecorView();
             if (!(view instanceof FrameLayout root)) return;
             indicator = new TextView(activity);
             indicator.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             indicator.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-            indicator.setPadding(dp(activity, 12), dp(activity, 6), dp(activity, 12), dp(activity, 6));
+            indicator.setPadding(dp(activity, 8), dp(activity, 5), dp(activity, 8), dp(activity, 5));
+            indicator.setSingleLine();
+            indicator.setEllipsize(TextUtils.TruncateAt.START);
+            indicator.setMaxWidth(Math.max(dp(activity, 96), root.getWidth() - dp(activity, 210)));
             indicator.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             indicator.setElevation(dp(activity, 3));
             var location = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
-            location.setMarginEnd(dp(activity, 12));
+            location.setMarginEnd(dp(activity, 60));
             var insets = root.getRootWindowInsets();
             int top = insets == null ? 0 : insets.getInsets(android.view.WindowInsets.Type.statusBars()).top;
-            location.topMargin = dp(activity, 8) + top;
+            location.topMargin = dp(activity, 14) + top;
             root.addView(indicator, location);
         }
         boolean dark = (activity.getResources().getConfiguration().uiMode
@@ -132,7 +140,4 @@ final class XiaomiHealthIndicator {
         return Math.round(value * activity.getResources().getDisplayMetrics().density);
     }
 
-    private interface TabCheck {
-        boolean isDevicesTab() throws ReflectiveOperationException;
-    }
 }

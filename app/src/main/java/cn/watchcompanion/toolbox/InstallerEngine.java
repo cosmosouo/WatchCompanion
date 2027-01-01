@@ -58,11 +58,11 @@ final class InstallerEngine {
     private static volatile boolean hiddenApiExempted;
 
     enum Mode {
-        STANDARD("standard", "系统标准安装器", "使用 Android 系统 PackageInstaller 确认安装"),
-        SHIZUKU("shizuku", "Shizuku 静默安装", "免 Root，通过 Shizuku 权限后台安装与回退"),
-        DHIZUKU("dhizuku", "Dhizuku 静默安装", "免 Root，通过 Dhizuku 设备所有者静默安装"),
-        ROOT("root", "Root 静默安装", "通过 su 调用 pm install 静默安装与降级回退"),
-        THIRD_PARTY("third_party", "第三方安装器交接", "将校验后的 APK 交由已安装的第三方安装器打开");
+        STANDARD("standard", "系统标准安装器", "每次安装都由你在系统弹窗中确认"),
+        SHIZUKU("shizuku", "Shizuku 静默安装", "启动并授权 Shizuku 后，可在后台安装"),
+        DHIZUKU("dhizuku", "Dhizuku 静默安装", "激活并授权 Dhizuku 后，可在后台安装"),
+        ROOT("root", "Root 静默安装", "授予 Root 权限后，可在后台安装或回退版本"),
+        THIRD_PARTY("third_party", "第三方安装器交接", "用你选定的应用打开已校验的安装包");
 
         final String key;
         final String labelZh;

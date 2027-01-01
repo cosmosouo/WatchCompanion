@@ -41,14 +41,12 @@ final class GuideSheets {
         u.section(page, u.tr("配对与同步"));
         LinearLayout guide = u.controls.surfaceCard(DesignTokens.SPACE_1, DesignTokens.SPACE_1);
         page.addView(guide);
-        u.linkRow(guide, R.drawable.ic_watch, u.tr("首次配对手表"), u.tr("连接手表，处理「无法设置您的手表」"), this::pairingSheet);
+        u.linkRow(guide, R.drawable.ic_watch, u.tr("首次配对手表"), u.tr("连接新手表，解决「无法设置您的手表」"), this::pairingSheet);
         u.insetRule(guide, DesignTokens.SPACE_4);
-        String keepAliveDesc = EditionCapabilities.isRootKeepAliveSupported()
-                ? u.tr("一键保活、HyperOS 省电策略与冻结状态检测")
-                : u.tr("免 Root 一键通用保活与电池优化状态检测");
-        u.linkRow(guide, R.drawable.ic_shield, u.tr("四个组件的后台保活"), keepAliveDesc, this::backgroundSheet);
+        u.linkRow(guide, R.drawable.ic_shield, u.tr("四个组件的后台保活"),
+                u.tr("检查后台运行限制，减少断连和漏收通知"), this::backgroundSheet);
         u.insetRule(guide, DesignTokens.SPACE_4);
-        u.linkRow(guide, R.drawable.ic_heart, u.tr("检查同步状态"), u.tr("核对手表电量、健康数据和账号同步"), this::syncSheet);
+        u.linkRow(guide, R.drawable.ic_heart, u.tr("检查同步状态"), u.tr("检查手表连接，核对健康数据和账号同步时间"), this::syncSheet);
     }
 
     void pairingSheet() {
@@ -68,7 +66,7 @@ final class GuideSheets {
         sheet.step(u.tr("2. 取消旧蓝牙配对"), u.tr("在手机蓝牙设置里取消这只手表的配对。如果手表已越过初始界面且无法重新进入配对，先备份需要保留的数据，再在手表上恢复出厂设置。重置会清除手表数据。"));
         u.linkRow(sheet.body, R.drawable.ic_sliders, u.tr("打开蓝牙设置"), "", () -> host.openIntent(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)));
         sheet.step(u.tr("3. 逐一强行停止三个组件"), u.tr("在应用详情中分别强行停止 Wear OS 中国版、三星智能穿戴和这只手表的 Watch Manager。只停止 Wear OS 可能让旧插件进程继续运行。"));
-        sheet.action(R.drawable.ic_shield, u.tr("Shizuku 一键强行停止三个组件"), u.tr("免 Root 批量结束配对组件进程"), host::runShizukuForceStop);
+        sheet.action(R.drawable.ic_shield, u.tr("Shizuku 一键强行停止三个组件"), u.tr("一次关闭三个配对应用，方便重新连接"), host::runShizukuForceStop);
         componentSettings(sheet, false);
         sheet.step(u.tr("4. 重新连接"), u.tr("从三星智能穿戴重新搜索手表，按向导完成连接。"));
         sheet.action(R.drawable.ic_watch, u.tr("重新打开三星智能穿戴"), "", host::openWear);
@@ -85,7 +83,7 @@ final class GuideSheets {
         sheet.restoreScrollY(scrollY);
         drawKeepAliveAutomationCard(sheet);
         sheet.step(u.tr("找到这四个组件"), u.tr("在应用管理中显示系统或隐藏应用，搜索 Wear、Watch 或三星。逐个检查 Wear OS 中国版、三星智能穿戴、对应的 Watch Manager 和三星健康。"));
-        sheet.step(u.tr("识别型号插件"), u.tr("Watch4、Watch7 可搜索 Galaxy Watch4 Manager、Galaxy Watch7 Manager。Watch8 / Watch9 可搜索统一插件 watchuniteplugin。以配对向导实际安装的插件为准。"));
+        sheet.step(u.tr("识别型号插件"), u.tr("以配对向导实际安装的插件为准，可在首页查看已识别的插件名称。"));
         componentSettings(sheet, true);
         sheet.step(u.tr("权限与通知"), u.tr("按功能检查蓝牙／附近设备、位置、电话、通讯录和身体传感器。需要转发消息时，为三星智能穿戴或对应插件开启通知使用权。如果配对向导需要识别已装插件，可在提供「读取应用列表」的手机上允许此权限。设好后，可分别强行停止 Wear OS 中国版和 Watch Manager，再打开三星智能穿戴重连。"));
         u.linkRow(sheet.body, R.drawable.ic_sliders, u.tr("打开系统通知使用权"), "", () -> host.openIntent(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
@@ -103,14 +101,14 @@ final class GuideSheets {
         card.addView(u.type(u.tr("一键保活与实时状态"), 16, u.ink, 650));
         u.gap(card, DesignTokens.SPACE_1);
         String intro = xiaomiRoot
-                ? "点击下方「刷新状态」可只读检查自启动、后台启动、锁屏显示、省电和冻结状态。Shizuku 通用保活或 Root 设置「无限制」将修改系统配置。"
-                : "支持免 Root 通过 Shizuku 一键加入电池白名单、允许后台运行并设为活跃分组。";
+                ? u.tr("点「刷新状态」检查后台限制。需要调整时，用 Shizuku 允许后台运行，或用 Root 将省电策略设为「无限制」")
+                : u.tr("通过 Shizuku 允许配套应用在后台运行，减少锁屏后断连和漏收通知");
         card.addView(u.type(intro, 13, u.muted, 400));
 
         List<KeepAliveEngine.PackageStatus> statuses = host.keepAliveStatuses();
         if (statuses.isEmpty()) {
             u.gap(card, DesignTokens.SPACE_3);
-            card.addView(u.type("未检测到已安装的配对组件，请先在应用更新页安装配套应用。", 13, u.tertiary, 400));
+            card.addView(u.type("未检测到已安装的配对组件，请先在首页安装配套应用。", 13, u.tertiary, 400));
         } else {
             u.gap(card, DesignTokens.SPACE_3);
             for (int i = 0; i < statuses.size(); i++) {
@@ -137,7 +135,7 @@ final class GuideSheets {
                     row.addView(u.type("上次检测 · " + time, 12, u.muted, 400));
                     row.addView(u.type(item.hyperOsAccess.summary(), 13, u.ink, 500));
                     if (Boolean.FALSE.equals(item.hyperOsAccess.lockScreen) && Catalog.plugin(item.packageName)) {
-                        row.addView(u.type("锁屏显示未开启。可在「Root 一键配对准备」中配置，或点此进入应用权限手动开启。", 12, u.muted, 400));
+                        row.addView(u.type(u.tr("锁屏显示已关闭。点此手动开启，或使用「Root 一键配对准备」"), 12, u.muted, 400));
                     }
                     if (item.powerKeeperPolicy.isEmpty()) row.addView(u.type("省电策略未能核验", 12, u.muted, 400));
                 }

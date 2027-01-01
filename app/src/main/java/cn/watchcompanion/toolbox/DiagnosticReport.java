@@ -74,7 +74,7 @@ final class DiagnosticReport {
     static void show(MainActivity activity, CompanionUi ui) {
         UiOverlays.BottomSheet sheet = ui.sheet(ui.tr("诊断日志"));
         String report = text(activity);
-        sheet.body.addView(ui.type(ui.tr("仅导出本应用的诊断记录，不会自动上传。分享前请检查内容。"), 13, ui.muted, 400));
+        sheet.body.addView(ui.type(ui.tr("遇到问题时，可复制或导出本应用的日志。日志仅保存在本机，分享前请检查内容。"), 13, ui.muted, 400));
         ui.gap(sheet.body, DesignTokens.SPACE_3);
         sheet.body.addView(ui.button(ui.tr("导出日志"), R.drawable.ic_file, true, () -> {
             String name = "WatchCompanion-" + BuildConfig.FLAVOR + "-" + FILENAME.format(LocalDateTime.now()) + ".txt";

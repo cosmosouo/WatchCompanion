@@ -24,8 +24,7 @@ public class SyncCategoryTest {
             assertFalse(category.enabled(options));
         }
         assertFalse(Config.enabled(options, Config.ALARMS, false));
-        assertFalse(Config.enabled(options, Config.EVENTS, true));
-        assertFalse(Config.enabled(options, Config.MSG, true));
+        assertFalse(Config.enabled(options, Config.CAMERA_CONTROL, false));
     }
 
     @Test public void explicitlyEnabledCategoriesKeepTheirChoices() {
@@ -34,34 +33,35 @@ public class SyncCategoryTest {
         values.put(Config.ALARMS, true);
         assertTrue(Config.enabled(options, Config.ALARMS, false));
         assertFalse(Config.enabled(options, Config.TIMERS, false));
-        assertTrue(Config.enabled(options, Config.EVENTS, true));
-        assertFalse(Config.enabled(options, Config.MSG, true));
+        assertTrue(Config.SyncCategory.CALENDAR.enabled(options));
+        assertFalse(Config.SyncCategory.MESSAGES.enabled(options));
     }
 
-    @Test public void pauseIsScopedAndResumeRestoresSavedChoices() {
-        values.put(Config.SMS, true);
-        values.put(Config.MSG, false);
-        values.put(Config.SyncCategory.MESSAGES.key, false);
-        values.put(Config.SyncCategory.CALENDAR.key, true);
-        assertFalse(Config.enabled(options, Config.SMS, false));
-        assertFalse(Config.enabled(options, Config.MSG, true));
-        assertTrue(Config.enabled(options, Config.CALENDAR, true));
+    @Test public void mergedCategoriesIgnoreLegacySubOptions() {
+        values.put("native_sms", false);
+        values.put("calendar_event_writes", false);
+        values.put("todo_writes", true);
         values.put(Config.SyncCategory.MESSAGES.key, true);
-        assertTrue(Config.enabled(options, Config.SMS, false));
-        assertFalse(Config.enabled(options, Config.MSG, true));
+        values.put(Config.SyncCategory.CALENDAR.key, true);
+        assertTrue(Config.SyncCategory.MESSAGES.enabled(options));
+        assertTrue(Config.SyncCategory.CALENDAR.enabled(options));
+        assertFalse(Config.SyncCategory.NOTIFICATIONS.enabled(options));
     }
 
-    @Test public void pauseAlsoStopsDefaultOnCalendarRoutes() {
-        values.put(Config.SyncCategory.CALENDAR.key, false);
-        values.put(Config.SyncCategory.NOTIFICATIONS.key, true);
-        values.put(Config.SyncCategory.SYSTEM_APPS.key, true);
+    @Test public void cameraUsesSavedMasterAndPausesWithSystemApps() {
+        values.put("category_camera", true);
+        values.put("camera_preview", false);
         values.put(Config.XIAOMI_BUDS, true);
-        assertFalse(Config.enabled(options, Config.EVENTS, true));
-        assertFalse(Config.enabled(options, Config.EVENT_WRITES, true));
-        assertFalse(Config.enabled(options, Config.CALENDAR, true));
-        assertTrue(Config.enabled(options, Config.NOTES, true));
-        assertTrue(Config.enabled(options, Config.XIAOMI_BUDS, false));
+        assertFalse(Config.enabled(options, Config.CAMERA_CONTROL, false));
+        values.put(Config.SyncCategory.SYSTEM_APPS.key, true);
+        assertTrue(Config.enabled(options, Config.CAMERA_CONTROL, false));
         values.put(Config.SyncCategory.SYSTEM_APPS.key, false);
-        assertFalse(Config.enabled(options, Config.XIAOMI_BUDS, false));
+        assertFalse(Config.enabled(options, Config.CAMERA_CONTROL, false));
+        values.put(Config.SyncCategory.SYSTEM_APPS.key, true);
+        assertTrue(Config.enabled(options, Config.CAMERA_CONTROL, false));
+        values.put(Config.CAMERA_CONTROL, false);
+        values.put("camera_preview", true);
+        assertFalse(Config.enabled(options, Config.CAMERA_CONTROL, false));
+        assertTrue(Config.enabled(options, Config.XIAOMI_BUDS, false));
     }
 }

@@ -95,9 +95,7 @@ public final class MainActivity extends Activity {
             @Override public NetworkMonitor network() { return networkMonitor; }
             @Override public void showSheet(UiOverlays.BottomSheet sheet, Runnable reopen) { MainActivity.this.showSheet(sheet, reopen); }
             @Override public void onSettingsChanged() { render(); }
-            @Override public void openStoreSheet() { storeSheet(); }
             @Override public void openThemeSheet() { appearanceSheet(); }
-            @Override public void openInstallerSheet() { installerSheet(); }
             @Override public void openHistoryPicker() { historyAppPickerSheet(); }
             @Override public void openPermissionsTab() { switchToTab(EditionCapabilities.accessTabIndex()); }
             @Override public void openDiagnosticLog() { DiagnosticReport.show(MainActivity.this, u); }
@@ -124,11 +122,7 @@ public final class MainActivity extends Activity {
             @Override public void runHyperOsRootRestore() { MainActivity.this.confirmHyperOsRootRestore(); }
             @Override public void runShizukuForceStop() { MainActivity.this.startShizukuForceStop(); }
         });
-        if (saved != null) {
-            if (saved.containsKey("activeTab")) activeTab = saved.getInt("activeTab", 0);
-            else if (saved.getBoolean("permissions")) activeTab = EditionCapabilities.accessTabIndex();
-        }
-        if (activeTab < 0 || activeTab >= EditionCapabilities.tabCount()) activeTab = 0;
+        if (saved != null) activeTab = restoredTab(saved);
         pickId=saved==null?null:saved.getString("pickId");
         serviceArgs=new Shizuku.UserServiceArgs(new ComponentName(this,PermissionService.class)).daemon(false).processNameSuffix("watch_permissions").version(3);
         Shizuku.addBinderReceivedListenerSticky(binderReady); Shizuku.addBinderDeadListener(binderLost);
@@ -148,8 +142,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        out.putInt("activeTab", activeTab);
-        out.putBoolean("permissions", EditionCapabilities.isAccessTab(activeTab));
+        out.putString("activeTabKey", pageKey());
         out.putString("pickId", pickId);
     }
     @Override protected void onDestroy() {
@@ -183,7 +176,7 @@ public final class MainActivity extends Activity {
         Intent launch = apps.pm.getLaunchIntentForPackage(id);
         if (launch != null) { go(launch); return; }
         if (apps.installed(id) == null) {
-            note("先在应用更新页安装" + apps.title(id)); switchToTab(0);
+            note("先在首页安装" + apps.title(id)); switchToTab(0);
         } else details(id);
     }
     private void openShizuku() {
@@ -191,6 +184,23 @@ public final class MainActivity extends Activity {
         if (launch != null) go(launch); else web("https://shizuku.rikka.app/zh-hans/guide/setup/");
     }
     private String pageKey() { return EditionCapabilities.tabKey(activeTab); }
+    private static int restoredTab(Bundle saved) {
+        String key = saved.getString("activeTabKey");
+        if (key == null) {
+            // Earlier versions saved the tab position before Root moved permissions to second.
+            if (saved.getBoolean("permissions")) return EditionCapabilities.accessTabIndex();
+            key = switch (saved.getInt("activeTab", 0)) {
+                case 1 -> EditionCapabilities.isRootEdition() ? "sync" : "access";
+                case 2 -> "health";
+                case 3 -> "access";
+                default -> "updates";
+            };
+        }
+        for (int tab = 0; tab < EditionCapabilities.tabCount(); tab++) {
+            if (EditionCapabilities.tabKey(tab).equals(key)) return tab;
+        }
+        return 0;
+    }
     void switchToTab(int tab) {
         if (tab < 0 || tab >= EditionCapabilities.tabCount()) tab = 0;
         if (tab == activeTab) { scaffold.scrollToTop(); return; }
@@ -249,7 +259,7 @@ public final class MainActivity extends Activity {
     }
     private void storeSheet() {
         if (!free()) return;
-        UiOverlays.BottomSheet sheet = u.sheet("更新源");
+        UiOverlays.BottomSheet sheet = u.sheet(u.tr("更新源"));
         Catalog.Store selected = selectedStore();
         LinearLayout storeGroup = u.controls.card(u.subtle, 0, DesignTokens.SPACE_2, DesignTokens.SPACE_1);
         sheet.body.addView(storeGroup, CompanionUi.MATCH, CompanionUi.WRAP);
@@ -275,7 +285,7 @@ public final class MainActivity extends Activity {
         sheet.body.addView(optionsCard, CompanionUi.MATCH, CompanionUi.WRAP);
         LinearLayout fallbackRow = u.controls.switchRow(
                 u.tr("自动尝试 Aptoide"),
-                u.tr("三个商店都没有合适的安装包或历史库首屏无结果时，查询 Aptoide 的三星健康、三星智能穿戴、健康监测器和 S 换机助手。也可手动切换来源。"),
+                u.tr("找不到合适的安装包或历史版本时，自动在 Aptoide 查找支持的应用"),
                 apps.prefs.getBoolean(AptoideStore.AUTO, false),
                 (view, enabled) -> {
                     apps.prefs.edit().putBoolean(AptoideStore.AUTO, enabled).apply();
@@ -287,7 +297,7 @@ public final class MainActivity extends Activity {
         u.rule(optionsCard);
         LinearLayout globalGalaxyRow = u.controls.switchRow(
                 u.tr("三星商店使用国际区"),
-                u.tr("默认使用国区。部分手表插件或健康监测器在国区无更新时，可切换国际区尝试；Wear OS 中国版始终查询国区。"),
+                u.tr("国区找不到更新时，可试试国际区。Wear OS 中国版始终使用国区"),
                 GalaxyStore.Region.saved(this) == GalaxyStore.Region.GLOBAL,
                 (view, enabled) -> {
                     GalaxyStore.Region.save(this, enabled ? GalaxyStore.Region.GLOBAL : GalaxyStore.Region.CHINA);
@@ -345,8 +355,16 @@ public final class MainActivity extends Activity {
 
     private void drawUpdates() {
         List<String> ids = apps.ids();
-        boolean[] installed = new boolean[Catalog.REQUIRED.size()]; int count = 0;
-        for (int i = 0; i < installed.length; i++) { installed[i] = apps.installed(Catalog.REQUIRED.get(i)) != null; if (installed[i]) count++; }
+        boolean[] required = new boolean[Catalog.REQUIRED.size()];
+        int requiredCount = 0;
+        for (int i = 0; i < required.length; i++) {
+            required[i] = apps.installed(Catalog.REQUIRED.get(i)) != null;
+            if (required[i]) requiredCount++;
+        }
+        int optionalCount = 0;
+        for (String id : Catalog.OPTIONAL) {
+            if (apps.installed(id) != null) optionalCount++;
+        }
         Catalog.Store store = selectedStore();
         String checkedKey = "checked." + store.key;
         if (store == Catalog.Store.TENCENT && !apps.prefs.contains(checkedKey)) checkedKey = "checked";
@@ -359,53 +377,49 @@ public final class MainActivity extends Activity {
         hero.addView(heroRow);
         LinearLayout reading = u.column();
         u.weight(heroRow, reading);
-        reading.addView(u.type(u.tr("必装应用"), 13, u.muted, 600));
-        u.gap(reading, DesignTokens.SPACE_1);
         TextView meta = u.controls.statusPill(checked, u.muted, u.subtle);
         meta.setMaxLines(1);
         meta.setEllipsize(TextUtils.TruncateAt.END);
         reading.addView(meta, CompanionUi.WRAP, CompanionUi.WRAP);
+        u.gap(reading, DesignTokens.SPACE_2);
+        reading.addView(installationCount(u.tr("必装"), requiredCount, required.length));
         u.gap(reading, DesignTokens.SPACE_1);
-        LinearLayout number = u.row();
-        number.setGravity(Gravity.BOTTOM);
-        reading.addView(number);
-        number.addView(u.controls.displayNumber(Integer.toString(count)));
-        u.gap(number, DesignTokens.SPACE_2);
-        TextView suffix = u.type("/ " + installed.length + " " + u.tr("已安装"), 15, u.ink, 500);
-        suffix.setPadding(0, 0, 0, u.dp(5));
-        number.addView(suffix);
+        reading.addView(installationCount(u.tr("可选"), optionalCount, Catalog.OPTIONAL.size()));
         u.gap(reading, DesignTokens.SPACE_3);
         Button all = u.button(u.tr("检查全部更新"), R.drawable.ic_update, true, () -> checkVersions(apps.ids()));
         availability(all, !busy);
         reading.addView(all, new LinearLayout.LayoutParams(CompanionUi.WRAP, CompanionUi.WRAP));
         if (u.wideForArtwork()) {
             u.gap(heroRow, DesignTokens.SPACE_3);
-            heroRow.addView(u.watchDial(installed), u.dp(104), u.dp(116));
+            heroRow.addView(u.watchDial(required), u.dp(104), u.dp(116));
         }
         u.gap(hero, DesignTokens.SPACE_4);
         u.rule(hero);
-        u.gap(hero, DesignTokens.SPACE_1);
+        u.gap(hero, DesignTokens.SPACE_2);
+        LinearLayout choices = u.row();
+        hero.addView(choices, CompanionUi.MATCH, CompanionUi.WRAP);
         String storeLabel = store == Catalog.Store.GALAXY && GalaxyStore.Region.saved(this) == GalaxyStore.Region.GLOBAL
                 ? store.label + "（国际区）" : store.label;
-        View sourceRow = u.linkRow(hero, R.drawable.ic_layers, u.tr("更新源"), storeLabel, this::storeSheet);
-        u.controls.pad(sourceRow, 0, 10, 0, 4);
-        availability(sourceRow, !busy && pendingAuthRequest == 0);
-        u.rule(hero);
+        addUpdateChoice(choices, R.drawable.ic_layers, u.tr("更新源"), storeLabel, this::storeSheet);
+        View divider = new View(this);
+        divider.setBackgroundColor(u.border);
+        LinearLayout.LayoutParams line = new LinearLayout.LayoutParams(u.tokens.pxLine(0.75f), CompanionUi.MATCH);
+        line.setMargins(u.dp(12), u.dp(6), u.dp(12), u.dp(6));
+        choices.addView(divider, line);
         InstallerEngine.Mode installerMode = InstallerEngine.savedMode(this);
-        View installerRow = u.linkRow(hero, R.drawable.ic_shield, u.tr("安装器"),
+        addUpdateChoice(choices, R.drawable.ic_shield, u.tr("安装器"),
                 u.tr(installerMode.labelZh), this::installerSheet);
-        u.controls.pad(installerRow, 0, 8, 0, 2);
-        availability(installerRow, !busy && pendingAuthRequest == 0);
-        if (transfers.paused() != null) drawPaused(transfers.paused());
+        Transfers.PausedDownload paused = transfers.paused();
+        if (paused != null) drawPaused(paused);
         if (transfers.pending() != null) drawPending();
         drawAppGroup(u.tr("必装"), Catalog.REQUIRED);
         drawAppGroup(u.tr("可选"), Catalog.OPTIONAL);
         u.section(page, u.tr("手表型号插件"));
         LinearLayout tools = u.controls.surfaceCard(DesignTokens.SPACE_1, DesignTokens.SPACE_1);
         page.addView(tools);
-        u.linkRow(tools, R.drawable.ic_watch, u.tr("打开三星智能穿戴"), u.tr("首次配对时自动匹配表款"), this::openWear);
+        u.linkRow(tools, R.drawable.ic_watch, u.tr("打开三星智能穿戴"), u.tr("首次配对时自动查找对应的手表插件"), this::openWear);
         u.insetRule(tools, DesignTokens.SPACE_4);
-        u.linkRow(tools, R.drawable.ic_file, u.tr("导入插件 APK"), u.tr("选择手机上的新版安装包"), () -> pick(null));
+        u.linkRow(tools, R.drawable.ic_file, u.tr("导入插件 APK"), u.tr("从手机选择手表插件安装包"), () -> pick(null));
         for (String id : ids) {
             if (Catalog.plugin(id)) {
                 u.insetRule(tools, DesignTokens.SPACE_4);
@@ -413,6 +427,31 @@ public final class MainActivity extends Activity {
             }
         }
     }
+
+    private TextView installationCount(String group, int count, int total) {
+        String label = String.format(Locale.ROOT, u.tr("%s：%d/%d 已安装"), group, count, total);
+        TextView view = u.type(label, 16, u.ink, 550);
+        view.setFontFeatureSettings("tnum");
+        return view;
+    }
+
+    private void addUpdateChoice(LinearLayout row, int icon, String title, String value, Runnable action) {
+        LinearLayout choice = u.column();
+        choice.setMinimumHeight(u.dp(56));
+        u.pad(choice, 0, DesignTokens.SPACE_1);
+        LinearLayout heading = u.row();
+        heading.addView(u.tile(icon, 24, u.accent, u.accentSoft), u.dp(24), u.dp(24));
+        u.gap(heading, DesignTokens.SPACE_2);
+        u.weight(heading, u.type(title, 15, u.ink, 550));
+        heading.addView(u.icon(R.drawable.ic_arrow, 14, u.tertiary), u.dp(14), u.dp(14));
+        choice.addView(heading);
+        u.gap(choice, DesignTokens.SPACE_1);
+        choice.addView(u.controls.description(value, 13));
+        u.tappable(choice, android.graphics.Color.TRANSPARENT, DesignTokens.RADIUS_CONTROL, action);
+        availability(choice, !busy && pendingAuthRequest == 0);
+        row.addView(choice, new LinearLayout.LayoutParams(0, CompanionUi.MATCH, 1f));
+    }
+
     private void drawPaused(Transfers.PausedDownload paused) {
         u.gap(page, DesignTokens.SPACE_4);
         LinearLayout box = u.panel(u.warningSoft, u.warningBorder, DesignTokens.SPACE_4, DesignTokens.SPACE_4);
@@ -433,16 +472,16 @@ public final class MainActivity extends Activity {
         boolean sideBySide = u.wideForArtwork();
         LinearLayout actions = sideBySide ? u.row() : u.column();
         box.addView(actions);
-        Button resume = u.button(u.tr("继续下载"), R.drawable.ic_update, true, this::resumePausedDownload);
+        Button resume = u.button(u.tr("继续下载"), R.drawable.ic_update, true, () -> resumePausedDownload(paused));
         Button discard = u.button(u.tr("清除续传"), 0, false, () -> {
             if (!free()) return;
             if (paused.done > 0) {
                 u.modal(u.tr("清除续传数据"), u.tr("已下载的断点数据将被删除，下次需重新开始下载。"))
                         .negative(u.tr("取消"), null)
-                        .positive(u.tr("确认清除"), () -> { transfers.discardPaused(); render(); })
+                        .positive(u.tr("确认清除"), () -> { transfers.discardPaused(paused); render(); })
                         .show();
             } else {
-                transfers.discardPaused();
+                transfers.discardPaused(paused);
                 render();
             }
         });
@@ -518,14 +557,14 @@ public final class MainActivity extends Activity {
         return local.versionName == null || local.versionName.isEmpty() ? Long.toString(local.getLongVersionCode()) : local.versionName;
     }
     private String purpose(String id) {
-        if (Catalog.WEAR.equals(id)) return "首次配对";
-        if (Catalog.HEALTH.equals(id)) return "健康记录";
-        if (Catalog.OS.equals(id)) return "国行 Wear OS 配对服务";
-        if (Catalog.HEALTH_SERVICE.equals(id)) return "三星健康配套服务";
-        if (Catalog.MONITOR.equals(id)) return "健康监测（依机型与地区）";
-        if (Catalog.SMART_SWITCH.equals(id)) return "换机数据迁移";
-        if (Catalog.SAMSUNG_PAY.equals(id)) return "手表交通卡与门禁卡";
-        return "型号插件";
+        if (Catalog.WEAR.equals(id)) return u.tr("配对和管理手表");
+        if (Catalog.HEALTH.equals(id)) return u.tr("查看运动和睡眠记录");
+        if (Catalog.OS.equals(id)) return u.tr("连接国行手表");
+        if (Catalog.HEALTH_SERVICE.equals(id)) return u.tr("支持 AI 拍照识餐");
+        if (Catalog.MONITOR.equals(id)) return u.tr("测血压和心电图（限部分地区和机型）");
+        if (Catalog.SMART_SWITCH.equals(id)) return u.tr("换机时迁移数据");
+        if (Catalog.SAMSUNG_PAY.equals(id)) return u.tr("管理交通卡和门禁卡");
+        return u.tr("连接对应型号的手表");
     }
     private enum AppAction {
         SOURCE("换源查找"), CHECK("检查"), RETRY("重试"), RECHECK("重新检查"), DOWNLOAD("下载"), VERIFY("下载更新");
@@ -573,10 +612,12 @@ public final class MainActivity extends Activity {
         title.setCompoundDrawablePadding(u.dp(6));
         label.addView(title, CompanionUi.WRAP, CompanionUi.WRAP);
         u.gap(label, 3);
-        String subtitle = local == null ? "未安装 · " + purpose(id) : "本机 " + installedVersion(local);
-        TextView subView = u.type(subtitle, 13, u.muted, 400);
-        subView.setMaxLines(2);
-        subView.setEllipsize(TextUtils.TruncateAt.END);
+        String subtitle = local == null ? u.tr("未安装") + " · " + purpose(id) : "本机 " + installedVersion(local);
+        TextView subView = u.controls.description(subtitle, 13);
+        if (local != null) {
+            subView.setMaxLines(2);
+            subView.setEllipsize(TextUtils.TruncateAt.END);
+        }
         label.addView(subView);
         if (release != null && release.store != null && release.store != selectedStore()) {
             u.gap(label, 5);
@@ -673,17 +714,17 @@ public final class MainActivity extends Activity {
             boolean cnGalaxy = release.store == Catalog.Store.GALAXY
                     && GalaxyStore.Region.saved(this) == GalaxyStore.Region.CHINA;
             String hint = cnGalaxy
-                    ? "当前来源最新版本号低于本机已装版本，可前往「设置 → 三星商店国际区」切换区域，或使用下方「历史版本回退」。"
-                    : "当前来源最新版本号低于本机已装版本，如需安装旧版本可使用下方「历史版本回退」。";
+                    ? u.tr("本机版本更高。可在「更新源」切换三星商店地区，或在下方选择「历史版本回退」")
+                    : u.tr("本机版本更高。如需旧版，请选择下方的「历史版本回退」");
             u.gap(sheet.body, DesignTokens.SPACE_3);
             sheet.body.addView(u.controls.inlineAlert(hint, u.info, u.infoSoft), CompanionUi.MATCH, CompanionUi.WRAP);
         }
         u.gap(sheet.body, DesignTokens.SPACE_3);
         AppAction action = rowAction(id, local, release);
         sheet.action(R.drawable.ic_update, u.tr(action.label), sourceLabel(id), () -> appAction(id, action, release));
-        sheet.action(R.drawable.ic_history, u.tr("历史版本回退"), HistoryCatalog.Source.saved(this).forPackage(id).label + " · " + u.tr("查看并下载历史版本 APK"),
+        sheet.action(R.drawable.ic_history, u.tr("历史版本回退"), HistoryCatalog.Source.saved(this).forPackage(id).label + " · " + u.tr("选择并下载旧版本"),
                 () -> HistorySheet.show(historyHost, id, HistoryCatalog.Source.saved(this)));
-        if (pluginSource(id).isEmpty() && action != AppAction.SOURCE) sheet.action(R.drawable.ic_layers, u.tr("换源查找"), "检查其他来源的可下载版本", () -> findDownloads(id));
+        if (pluginSource(id).isEmpty() && action != AppAction.SOURCE) sheet.action(R.drawable.ic_layers, u.tr("换源查找"), u.tr("查找其他商店提供的安装包"), () -> findDownloads(id));
         if (Catalog.listed(id)) mirrorAction(sheet, id);
         if (Catalog.plugin(id)) sheet.action(R.drawable.ic_update, "设置插件更新源", pluginSource(id).isEmpty() ? "跟随所选商店" : "已保存 HTTPS 来源", () -> editSource(id));
         sheet.action(R.drawable.ic_file, u.tr("从文件选择 APK"), "", () -> pick(id));
@@ -706,7 +747,7 @@ public final class MainActivity extends Activity {
         fields.addView(errorView, CompanionUi.MATCH, CompanionUi.WRAP);
         UiOverlays.ModalDialog modal = u.modal(
                 "插件更新源",
-                "填写固定的最新版 APK 地址，或以 .json 结尾的版本清单地址。留空后，插件跟随应用更新页所选的商店。"
+                u.tr("输入最新版 APK 或 .json 版本清单的 HTTPS 地址。留空时使用首页所选商店")
         );
         modal.content(fields)
                 .negative("取消", null)
@@ -860,7 +901,7 @@ public final class MainActivity extends Activity {
         }
     }
     private void mirrorAction(UiOverlays.BottomSheet sheet, String id) {
-        sheet.action(R.drawable.ic_layers, "在 APKMirror 选包", "在助手内选择手机版完整 APK，可能需要网页验证", () -> launchApkMirror(id));
+        sheet.action(R.drawable.ic_layers, u.tr("在 APKMirror 选包"), u.tr("选择手机版完整 APK，按网页提示完成验证"), () -> launchApkMirror(id));
     }
     private void pick(String id){if(!free())return;pickId=id;
         Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
@@ -887,10 +928,8 @@ public final class MainActivity extends Activity {
         }
         stage(id, release, null, source);
     }
-    private void resumePausedDownload() {
+    private void resumePausedDownload(Transfers.PausedDownload paused) {
         if (!free()) return;
-        Transfers.PausedDownload paused = transfers.paused();
-        if (paused == null) { render(); return; }
         if (networkMonitor != null && networkMonitor.shouldPauseForMetered()) {
             message(u.tr("仅非计费网络下载"), "当前仍处于计费网络，请切换至非计费网络（如 Wi-Fi）后继续，或在设置中关闭此限制。");
             return;
@@ -1051,8 +1090,8 @@ public final class MainActivity extends Activity {
     private void drawAccess() {
         int status = shizuku();
         String[] states = {"未连接", "版本过低", "等待授权", "已授权"};
-        String[] hints = {"在 Shizuku 中用无线调试或 root 启动服务。", "更新至 Shizuku 13 或更高版本后，重新启动服务。",
-                "选择应用并点一键配置，按提示允许助手使用 Shizuku。", "可为选中的应用配置权限并核验结果。"};
+        String[] hints = {u.tr("批量授权前，请用无线调试或 Root 启动 Shizuku"), u.tr("请将 Shizuku 更新至 13 或更高版本并重新启动"),
+                u.tr("选好应用后点「一键配置权限」，按提示允许使用 Shizuku"), u.tr("勾选应用，点「一键配置权限」后查看结果")};
         u.gap(page, DesignTokens.SPACE_4);
         LinearLayout statusBox = u.controls.heroCard();
         page.addView(statusBox);
@@ -1064,11 +1103,11 @@ public final class MainActivity extends Activity {
         u.gap(state, DesignTokens.SPACE_3);
         LinearLayout reading = u.column();
         u.weight(state, reading);
-        reading.addView(u.type("Shizuku 授权通道", 13, u.muted, 550));
+        reading.addView(u.type(u.tr("Shizuku 授权通道"), 13, u.muted, 550));
         u.gap(reading, 2);
         reading.addView(u.type(states[status], 22, u.ink, 700));
         u.gap(statusBox, DesignTokens.SPACE_3);
-        statusBox.addView(u.type(hints[status], 14, u.muted, 400));
+        statusBox.addView(u.controls.description(hints[status], 14));
         if (status < 2) {
             u.gap(statusBox, DesignTokens.SPACE_4);
             boolean hasManager = apps.pm.getLaunchIntentForPackage("moe.shizuku.privileged.api") != null;
@@ -1077,7 +1116,7 @@ public final class MainActivity extends Activity {
         EditionCapabilities.drawRootAccessSection(this, page, u);
         guides.drawSection(page);
 
-        u.section(page, "选择应用");
+        u.section(page, u.tr("选择应用"));
         LinearLayout targets = u.controls.surfaceCard(DesignTokens.SPACE_1, DesignTokens.SPACE_1);
         List<String> selectable = new ArrayList<>(); boolean hasInstalled = false;
         for (String id : apps.ids()) {
@@ -1122,36 +1161,36 @@ public final class MainActivity extends Activity {
             page.addView(u.controls.emptyStateCard(
                     R.drawable.ic_watch,
                     "还未检测到可配置的配对组件",
-                    "请先在应用更新页安装三星智能穿戴、三星健康或对应表款插件。",
+                    "请先在首页安装三星智能穿戴、三星健康或对应表款插件。",
                     "前往安装配套应用",
                     () -> switchToTab(0)
             ));
         }
 
-        u.section(page, "配置内容");
+        u.section(page, u.tr("配置内容"));
         LinearLayout settings = u.controls.surfaceCard(DesignTokens.SPACE_4, DesignTokens.SPACE_4);
         page.addView(settings);
         settings.addView(u.type(u.tr("推荐配置"), 13, u.accent, 650));
         u.gap(settings, DesignTokens.SPACE_1);
-        settings.addView(u.type("按应用声明配置附近设备、发送通知，以及旧版蓝牙扫描所需的定位权限。", 13, u.muted, 400));
+        settings.addView(u.type(u.tr("允许所选应用连接手表和发送通知。旧版蓝牙扫描还需定位权限"), 13, u.muted, 400));
         u.gap(settings, DesignTokens.SPACE_2);
         u.rule(settings);
-        accessSwitch(settings, "允许手表读取手机通知", "穿戴应用或型号插件可读取微信等通知内容。", "mirror");
+        accessSwitch(settings, "允许手表读取手机通知", "让穿戴应用或插件读取微信等通知并转发到手表", "mirror");
         u.rule(settings);
-        accessSwitch(settings, "同步配置通用后台保活", "为所选组件加入电池白名单、允许后台运行并设为活跃分组。", "keepAlive", true);
+        accessSwitch(settings, "同步配置通用后台保活", "允许所选应用在后台运行，减少锁屏后断连和漏收通知", "keepAlive", true);
         u.gap(settings, DesignTokens.SPACE_2);
         settings.addView(u.type(u.tr("按需开启"), 13, u.muted, 650));
         u.gap(settings, DesignTokens.SPACE_1);
         u.rule(settings);
-        accessSwitch(settings, "允许三星健康记录身体活动", "选中三星健康时，为其配置身体活动权限。", PermissionRules.Extra.MOTION.key);
+        accessSwitch(settings, "允许三星健康记录身体活动", "识别走路、跑步等活动，帮助记录步数", PermissionRules.Extra.MOTION.key);
         u.rule(settings);
-        accessSwitch(settings, "位置信息", "需要定位功能时，为所选组件配置其声明的位置权限。", PermissionRules.Extra.LOCATION.key);
+        accessSwitch(settings, "位置信息", "记录运动路线时，允许所选应用获取手机位置", PermissionRules.Extra.LOCATION.key);
         u.rule(settings);
-        accessSwitch(settings, "电话状态与通讯录", "用于手表来电和联系人同步，仅配置所选组件声明的权限。", PermissionRules.Extra.CALLS.key);
+        accessSwitch(settings, "电话状态与通讯录", "在手表上查看来电人姓名和手机联系人", PermissionRules.Extra.CALLS.key);
         u.rule(settings);
-        accessSwitch(settings, "身体传感器", "需要读取传感器时，为所选组件配置其声明的身体传感器权限。", PermissionRules.Extra.SENSORS.key);
+        accessSwitch(settings, "身体传感器", "允许所选应用读取心率等身体传感器数据", PermissionRules.Extra.SENSORS.key);
         u.gap(settings, DesignTokens.SPACE_3);
-        grantButton = u.button("一键配置权限", R.drawable.ic_shield, true, this::startAccess);
+        grantButton = u.button(u.tr("一键配置权限"), R.drawable.ic_shield, true, this::startAccess);
         settings.addView(grantButton, CompanionUi.MATCH, CompanionUi.WRAP);
         updateGrantButton(status, selectable);
 
@@ -1192,29 +1231,29 @@ public final class MainActivity extends Activity {
     }
     private void accessSwitch(LinearLayout settings, String label, String explanation, String key, boolean defaultValue) {
         LinearLayout row = u.controls.switchRow(
-                label,
-                explanation,
+                u.tr(label),
+                u.tr(explanation),
                 apps.prefs.getBoolean(key, defaultValue),
                 (view, on) -> apps.prefs.edit().putBoolean(key, on).apply()
         );
         settings.addView(row, CompanionUi.MATCH, CompanionUi.WRAP);
     }
     private void drawNotificationListenerSection(int shizukuStatus) {
-        u.section(page, "系统通知使用权");
+        u.section(page, u.tr("系统通知使用权"));
         LinearLayout card = u.controls.surfaceCard(DesignTokens.SPACE_4, DesignTokens.SPACE_3);
         page.addView(card);
         boolean rootReady = EditionCapabilities.canToggleNotificationListenerWithRoot();
         String channelHint;
         if (rootReady && shizukuStatus == 3) {
-            channelHint = "实时读取系统授权状态 · 已连接 Root 与 Shizuku，可在本页直接一键开关。";
+            channelHint = u.tr("通过 Root 或 Shizuku 选择哪些应用可以读取通知");
         } else if (rootReady) {
-            channelHint = "实时读取系统授权状态 · Root 通道已就绪，可在本页直接一键开关。";
+            channelHint = u.tr("通过 Root 选择哪些应用可以读取通知");
         } else if (shizukuStatus == 3) {
-            channelHint = "实时读取系统授权状态 · Shizuku 已授权，可在本页直接一键开关。";
+            channelHint = u.tr("通过 Shizuku 选择哪些应用可以读取通知");
         } else if (shizukuStatus == 2) {
-            channelHint = "实时读取系统授权状态 · 点击下方开关后将请求 Shizuku 授权并自动切换。";
+            channelHint = u.tr("点下方开关，按提示授权 Shizuku 后即可生效");
         } else {
-            channelHint = "实时读取系统授权状态 · 启动 Shizuku（或使用 Root 版）可本页一键开关，也可前往系统页手动设置。";
+            channelHint = u.tr("启动 Shizuku 后可在这里设置，也可直接前往系统设置");
         }
         card.addView(u.type(channelHint, 13, u.muted, 400));
 
@@ -1267,12 +1306,12 @@ public final class MainActivity extends Activity {
         }
         if (rendered == 0) {
             u.gap(card, DesignTokens.SPACE_2);
-            card.addView(u.type("未检测到支持通知读取的已安装穿戴组件（如三星智能穿戴或手表插件）。", 13, u.tertiary, 400));
+            card.addView(u.type(u.tr("请先安装支持读取通知的三星智能穿戴或手表插件"), 13, u.tertiary, 400));
         }
         u.gap(card, DesignTokens.SPACE_2);
         u.rule(card);
         u.gap(card, DesignTokens.SPACE_1);
-        u.linkRow(card, R.drawable.ic_sliders, "打开系统通知使用权页面", "手动核对或系统兜底入口",
+        u.linkRow(card, R.drawable.ic_sliders, u.tr("打开系统通知使用权页面"), u.tr("在系统设置中查看或更改通知使用权"),
                 () -> go(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
     }
     private static String shortClassName(ComponentName component) {

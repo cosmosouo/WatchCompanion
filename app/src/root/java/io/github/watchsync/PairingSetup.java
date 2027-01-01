@@ -146,18 +146,18 @@ final class PairingSetup {
     private static Set<PairingPolicy.Access> selectedAccess(SharedPreferences options) {
         EnumSet<PairingPolicy.Access> set = EnumSet.noneOf(PairingPolicy.Access.class);
         if (options == null) return set;
-        if (Config.enabled(options, Config.SMS, false)) set.add(PairingPolicy.Access.SMS);
-        if (Config.enabled(options, Config.EVENTS, true)) {
+        boolean messages = Config.SyncCategory.MESSAGES.enabled(options);
+        boolean calendar = Config.SyncCategory.CALENDAR.enabled(options);
+        if (messages) set.add(PairingPolicy.Access.SMS);
+        if (calendar) {
             set.add(PairingPolicy.Access.CALENDAR_READ);
-            if (Config.enabled(options, Config.EVENT_WRITES, true)) set.add(PairingPolicy.Access.CALENDAR_WRITE);
+            set.add(PairingPolicy.Access.CALENDAR_WRITE);
         }
         if (Config.enabled(options, Config.RECORDINGS, false)) set.add(PairingPolicy.Access.RECORDINGS);
         if (Config.enabled(options, Config.DND, false)) set.add(PairingPolicy.Access.DND);
         boolean clockAlerts = Config.enabled(options, Config.TIMERS, false)
-                || (Config.enabled(options, Config.ALARMS, false) && Config.enabled(options, Config.RING, false));
-        if (clockAlerts || Config.enabled(options, Config.MSG, true)
-                || Config.enabled(options, Config.CALENDAR, true)
-                || Config.enabled(options, Config.NOTES, true)) {
+                || Config.enabled(options, Config.ALARMS, false);
+        if (clockAlerts || messages || calendar || Config.SyncCategory.NOTIFICATIONS.enabled(options)) {
             set.add(PairingPolicy.Access.NOTIFICATION_LISTENER);
         }
         return set;

@@ -22,36 +22,24 @@ final class Config {
     static final String XIAOMI_HEALTH_KIT = "com.xiaomi.healthkit";
     static final String XIAOMI_BLUETOOTH = "com.xiaomi.bluetooth";
     static final String SCALE_EXPORT = "xiaomi_scale_export";
-    static final String SCALE_COMPOSITION = "xiaomi_scale_composition";
     static final String XIAOMI_HEALTH_DATA = "xiaomi_health_data";
     static final String XIAOMI_HEALTH_INDICATOR = "xiaomi_health_indicator";
     static final String XIAOMI_DEVICE_CENTER = "xiaomi_device_center";
     static final String SAMSUNG_CLOCK = "com.sec.android.app.clockpackage";
     static final String PREFS = "watch_sync";
     static final String ALARMS = "alarms";
-    static final String RING = "alarm_controls";
     static final String TIMERS = "timers";
     static final String WORLD = "world_clock";
     static final String DND = "dnd";
     static final String DND_RECOVERY = "dnd_recovery";
-    static final String BEDTIME = "bedtime";
+    static final String DND_RECOVERY_FAST = "dnd_recovery_fast";
     static final String SLEEP_SCHEDULE = "sleep_schedule";
-    static final String MSG = "messages";
-    static final String SMS = "native_sms";
-    static final String CALENDAR = "calendar";
-    static final String EVENTS = "calendar_events";
-    static final String EVENT_WRITES = "calendar_event_writes";
-    static final String SHIFTS = "xiaomi_shifts";
-    static final String SHIFT_ALERTS = "xiaomi_shift_alerts";
     static final String WEATHER = "xiaomi_weather_watch_sync";
     static final String RECORDINGS = "xiaomi_recordings";
     static final String XIAOMI_BUDS = "xiaomi_buds_controller";
-    static final String NOTES = "notes";
-    static final String TODOS = "todos";
-    static final String TODO_WRITES = "todo_writes";
     static final String NOTES_APP = "com.miui.notes";
-    static final String CAMERA_PROBE = "camera_probe";
-    static final String CAMERA_SHUTTER = "camera_shutter";
+    // Keep the former camera master as the saved choice under System Apps.
+    static final String CAMERA_CONTROL = "category_camera";
     static final String HEALTH = "shm";
     static final String SHEALTH_DEV_MODE = "shealth_dev_mode";
     static final String SHEALTH_REGION = "shealth_region";
@@ -62,8 +50,6 @@ final class Config {
     static final String SHEALTH_QUARTERLY_RECAP = "shealth_quarterly_recap";
     static final String SHEALTH_PHONE_UNLOCKS = "shealth_phone_unlocks";
     static final String HEALTH_SERVICE_COMPAT = "health_service_compat";
-    static final String CAMERA_OPEN = "camera_open";
-    static final String CAMERA_PREVIEW = "camera_preview";
     static final String SAMSUNG_SIGNER = "34df0e7a9f1cf1892e45c056b4973cd81ccf148a4050d11aea4ac5a65f900a42";
     static final String SAMSUNG_HEALTH_SIGNER = "b9a42dd5fc4e054889ae4127a6274cec64e75c41733d42f5991e7019f9ea5caf";
     static final String HEALTH_SERVICE_SIGNER = "4a6fccda080b3057dc3f98641d00f4f7e268f2f2d95cd77d9a034276aa3d192a";
@@ -101,7 +87,6 @@ final class Config {
         CALENDAR("category_calendar"),
         MODES("category_modes"),
         NOTIFICATIONS("category_notifications"),
-        CAMERA("category_camera"),
         SYSTEM_APPS("category_system_apps");
 
         final String key;
@@ -117,13 +102,9 @@ final class Config {
 
     static SyncCategory categoryOf(String feature) {
         return switch (feature) {
-            case ALARMS, RING, TIMERS, BEDTIME, WORLD -> SyncCategory.CLOCK;
-            case SMS, MSG -> SyncCategory.MESSAGES;
-            case EVENTS, EVENT_WRITES, CALENDAR, SHIFTS, SHIFT_ALERTS -> SyncCategory.CALENDAR;
-            case SLEEP_SCHEDULE, DND, DND_RECOVERY -> SyncCategory.MODES;
-            case NOTES, TODOS, TODO_WRITES -> SyncCategory.NOTIFICATIONS;
-            case CAMERA_PREVIEW, CAMERA_OPEN, CAMERA_SHUTTER, CAMERA_PROBE -> SyncCategory.CAMERA;
-            case RECORDINGS, WEATHER, XIAOMI_BUDS -> SyncCategory.SYSTEM_APPS;
+            case ALARMS, TIMERS, WORLD -> SyncCategory.CLOCK;
+            case SLEEP_SCHEDULE, DND, DND_RECOVERY, DND_RECOVERY_FAST -> SyncCategory.MODES;
+            case RECORDINGS, WEATHER, XIAOMI_BUDS, CAMERA_CONTROL -> SyncCategory.SYSTEM_APPS;
             default -> null;
         };
     }

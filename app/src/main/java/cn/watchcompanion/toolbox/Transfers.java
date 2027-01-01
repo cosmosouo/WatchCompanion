@@ -4,6 +4,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.net.Uri;
 import java.io.*;
+import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -17,6 +18,7 @@ import org.json.JSONObject;
 
 final class Transfers {
     static final long LIMIT = 1536L * 1024 * 1024;
+    private static final Object RESUME_LOCK = new Object();
     private static final Pattern CONTENT_RANGE = Pattern.compile("bytes ([0-9]+)-([0-9]+)/([0-9]+|[*])", Pattern.CASE_INSENSITIVE);
     interface Progress { void bytes(long done, long total); }
     static final class PausedOnMeteredException extends IOException {
@@ -27,14 +29,15 @@ final class Transfers {
         }
     }
     static final class PausedDownload {
-        final String id, fileName, url, version, hash, source, storeKey, headersJson;
+        final String id, fileName, url, version, hash, source, storeKey, storePackage, headersJson;
         final long code, size, done;
         final boolean allowDowngrade;
         PausedDownload(String id, String fileName, String url, String version, long code, long size, long done,
-                       String hash, String source, String storeKey, boolean allowDowngrade, String headersJson) {
+                       String hash, String source, String storeKey, String storePackage, boolean allowDowngrade, String headersJson) {
             this.id = id; this.fileName = fileName; this.url = url; this.version = version;
             this.code = code; this.size = size; this.done = done; this.hash = hash;
-            this.source = source; this.storeKey = storeKey; this.allowDowngrade = allowDowngrade;
+            this.source = source; this.storeKey = storeKey; this.storePackage = storePackage;
+            this.allowDowngrade = allowDowngrade;
             this.headersJson = headersJson == null ? "" : headersJson;
         }
         Map<String, String> headers() {
@@ -66,10 +69,15 @@ final class Transfers {
         file.delete();
     }
     PausedDownload paused() {
+        synchronized (Transfers.class) {
+            return readPaused();
+        }
+    }
+    private PausedDownload readPaused() {
         String fileName = apps.prefs.getString("paused.file", "");
         String id = apps.prefs.getString("paused.id", "");
         String url = apps.prefs.getString("paused.url", "");
-        if (fileName.isEmpty() || id.isEmpty() || url.isEmpty()) return null;
+        if (!fileName.matches("[0-9a-f-]{36}[.]part") || id.isEmpty() || url.isEmpty()) return null;
         File part = new File(ApkProvider.directory(apps.context), fileName);
         if (!part.isFile()) return null;
         return new PausedDownload(
@@ -81,43 +89,59 @@ final class Transfers {
                 apps.prefs.getString("paused.hash", ""),
                 apps.prefs.getString("paused.source", ""),
                 apps.prefs.getString("paused.store", ""),
+                apps.prefs.getString("paused.storePackage", ""),
                 apps.prefs.getBoolean("paused.downgrade", false),
                 apps.prefs.getString("paused.headers", "")
         );
     }
-    void discardPaused() {
+    private boolean isCurrent(PausedDownload task) {
+        return task != null && task.fileName.equals(apps.prefs.getString("paused.file", ""))
+                && task.id.equals(apps.prefs.getString("paused.id", ""));
+    }
+    private static void clearPaused(SharedPreferences.Editor edit) {
+        edit.remove("paused.file").remove("paused.id").remove("paused.url")
+                .remove("paused.version").remove("paused.code").remove("paused.size").remove("paused.resumeStart")
+                .remove("paused.hash").remove("paused.source").remove("paused.store")
+                .remove("paused.storePackage").remove("paused.downgrade").remove("paused.headers");
+    }
+    void discardPaused(PausedDownload task) {
         synchronized (Transfers.class) {
-            String fileName = apps.prefs.getString("paused.file", "");
-            File part = fileName.isEmpty() ? null : new File(ApkProvider.directory(apps.context), fileName);
-            apps.prefs.edit()
-                    .remove("paused.file").remove("paused.id").remove("paused.url")
-                    .remove("paused.version").remove("paused.code").remove("paused.size")
-                    .remove("paused.hash").remove("paused.source").remove("paused.store")
-                    .remove("paused.downgrade").remove("paused.headers")
-                    .commit();
-            if (part != null && part.exists()) remove(part);
+            if (!isCurrent(task)) return;
+            File part = new File(ApkProvider.directory(apps.context), task.fileName);
+            if (task.done == 0 && part.length() > 0) return;
+            SharedPreferences.Editor edit = apps.prefs.edit();
+            clearPaused(edit);
+            if (edit.commit()) part.delete();
         }
     }
-    private PausedDownload savePaused(File part, String id, Catalog.Release file, String source, long size) {
+    private PausedDownload savePaused(File part, String id, Catalog.Release file, String source, long size) throws IOException {
         String headersJson = "";
         if (file.headers != null && !file.headers.isEmpty()) {
             headersJson = new JSONObject(file.headers).toString();
         }
         String storeKey = file.store == null ? "" : file.store.key;
-        apps.prefs.edit()
+        SharedPreferences.Editor edit = apps.prefs.edit()
                 .putString("paused.file", part.getName())
                 .putString("paused.id", id)
                 .putString("paused.url", file.url)
                 .putString("paused.version", file.name == null ? "" : file.name)
                 .putLong("paused.code", file.code)
                 .putLong("paused.size", size)
+                .putLong("paused.resumeStart", 0L)
                 .putString("paused.hash", file.hash == null ? "" : file.hash)
                 .putString("paused.source", source == null ? "" : source)
                 .putString("paused.store", storeKey)
+                .putString("paused.storePackage", file.storeFileFor(id) ? id : "")
                 .putBoolean("paused.downgrade", file.allowDowngrade)
-                .putString("paused.headers", headersJson)
-                .commit();
-        return paused();
+                .putString("paused.headers", headersJson);
+        synchronized (Transfers.class) {
+            PausedDownload previous = readPaused();
+            if (!edit.commit()) throw new IOException("续传状态保存失败，请重试");
+            if (previous != null && !previous.fileName.equals(part.getName())) {
+                new File(part.getParentFile(), previous.fileName).delete();
+            }
+            return readPaused();
+        }
     }
     void discardIfCurrent(String fileName, String packageId) {
         if (fileName == null || fileName.isEmpty() || packageId == null || packageId.isEmpty()) return;
@@ -150,6 +174,7 @@ final class Transfers {
         download(id, release, source, null, progress);
     }
     void download(String id, Catalog.Release release, String source, NetworkMonitor monitor, Progress progress) throws Exception {
+        PausedDownload previous = paused();
         progress.bytes(0, -1);
         Catalog.Release file = release.download();
         boolean split = file.playFiles != null && file.playFiles.parts.size() > 1;
@@ -205,8 +230,8 @@ final class Transfers {
                     }
                 } finally { http.disconnect(); }
             }
-            discardPaused();
-            record(target, id, file, sourceLabel(file, source), progress); saved = true;
+            record(target, id, file, sourceLabel(file, source), progress, previous);
+            saved = true;
         } catch (IOException failure) {
             if (file.mirrorFile() && failure.getMessage() != null && failure.getMessage().contains("://"))
                 throw new IOException(file.store.label + " 下载中断，请重新选择安装包", failure);
@@ -224,14 +249,20 @@ final class Transfers {
         }
     }
     void resume(PausedDownload paused, NetworkMonitor monitor, Progress progress) throws Exception {
-        if (paused == null) throw new IOException("没有可继续的断点续传任务");
+        // Two activity instances must never append to the same file concurrently.
+        synchronized (RESUME_LOCK) {
+            if (!isCurrent(paused)) throw new IOException("没有可继续的断点续传任务");
+            resumeCurrent(paused, monitor, progress);
+        }
+    }
+    private void resumeCurrent(PausedDownload paused, NetworkMonitor monitor, Progress progress) throws Exception {
         if (monitor != null && monitor.shouldPauseForMetered()) {
             throw new PausedOnMeteredException(paused);
         }
         File dir = ApkProvider.directory(apps.context);
         File part = new File(dir, paused.fileName);
         if (!part.isFile()) {
-            discardPaused();
+            discardPaused(paused);
             throw new IOException("续传暂存文件已失效，请重新下载");
         }
         long existing = part.length();
@@ -243,7 +274,8 @@ final class Transfers {
         }
         Catalog.Release release = paused.allowDowngrade
                 ? Catalog.Release.historical(paused.id, paused.version, paused.code, paused.size, paused.url, paused.hash, paused.source, paused.headers())
-                : new Catalog.Release(paused.version, paused.url, paused.hash, paused.size, paused.code);
+                : new Catalog.Release(paused.version, paused.url, paused.hash, paused.size, paused.code)
+                        .restoreStorePackage(paused.storePackage, store);
         if (store == Catalog.Store.APTOIDE) release = release.fromAptoide(paused.id);
         if (store == Catalog.Store.APKMIRROR) release = Catalog.Release.fromApkMirror(paused.id, paused.url, paused.size);
         progress.bytes(existing, paused.size);
@@ -252,19 +284,43 @@ final class Transfers {
         }
         File finalApk = destination(false, -1);
         boolean saved = false;
+        boolean checkingPart = false;
         try {
-            File downloaded = paused.size <= 0 || existing < paused.size
-                    ? resumePart(paused, monitor, progress, part, store, finalApk) : part;
-            if (!paused.hash.isEmpty()) verifyFileHash(downloaded, paused.hash);
+            boolean complete = paused.size > 0 && existing == paused.size;
+            File downloaded = complete ? part : resumePart(paused, monitor, progress, part, store, finalApk);
             if (downloaded.equals(part)) {
-                checkSpace(dir, part.length());
-                if (!part.renameTo(finalApk)) copyRaw(part, finalApk);
+                // Keep the checkpoint available until verification and the queue update both succeed.
+                try {
+                    Files.createLink(finalApk.toPath(), part.toPath());
+                } catch (IOException | UnsupportedOperationException unsupported) {
+                    checkSpace(dir, part.length());
+                    copyRaw(part, finalApk);
+                }
+                checkingPart = true;
             }
-            record(finalApk, paused.id, release, paused.source, progress);
-            saved = true;
-            discardPaused();
+            if (!paused.hash.isEmpty()) verifyFileHash(finalApk, paused.hash);
+            synchronized (Transfers.class) {
+                if (!isCurrent(paused)) throw new IOException("续传任务已变更，请重新选择");
+                PackageInfo info = apps.verify(finalApk, paused.id, release);
+                checkingPart = false;
+                recordVerified(finalApk, info, release, paused.source, progress, paused);
+                saved = true;
+            }
         } finally {
-            if (!saved) remove(finalApk);
+            if (!saved) {
+                remove(finalApk);
+                synchronized (Transfers.class) {
+                    if (!isCurrent(paused)) {
+                        part.delete();
+                    } else if (checkingPart && part.isFile()) {
+                        // A pause or process exit can separate the last append from validation.
+                        long offset = apps.prefs.getLong("paused.resumeStart", 0L);
+                        try (RandomAccessFile checkpoint = new RandomAccessFile(part, "rw")) {
+                            checkpoint.setLength(offset >= 0 && offset < checkpoint.length() ? offset : 0);
+                        }
+                    }
+                }
+            }
         }
     }
     private File resumePart(PausedDownload paused, NetworkMonitor monitor, Progress progress, File part,
@@ -286,12 +342,21 @@ final class Transfers {
             if (restart) {
                 checkSpace(finalApk.getParentFile(), total);
                 progress.bytes(0, total);
+            } else {
+                synchronized (Transfers.class) {
+                    if (!isCurrent(paused)) throw new IOException("续传任务已变更，请重新选择");
+                    if (!apps.prefs.edit().putLong("paused.resumeStart", existing).putLong("paused.size", total).commit()) {
+                        throw new IOException("续传状态保存失败，请重试");
+                    }
+                }
             }
             try (InputStream in = http.getInputStream()) {
                 copy(in, target, append, total, "", append ? existing : 0L, total, monitor, true, progress);
             } catch (MeteredInterrupt interrupt) {
-                if (!restart && total > 0 && total != paused.size) apps.prefs.edit().putLong("paused.size", total).apply();
-                throw new PausedOnMeteredException(paused());
+                synchronized (Transfers.class) {
+                    if (!isCurrent(paused)) throw new IOException("续传任务已变更，请重新选择");
+                    throw new PausedOnMeteredException(readPaused());
+                }
             }
             return target;
         } finally {
@@ -325,7 +390,7 @@ final class Transfers {
         try (InputStream in = apps.context.getContentResolver().openInputStream(uri)) {
             if (in == null) throw new IOException("文件无法读取，请重新选择");
             copy(in, target, false, -1, "", 0, -1, null, false, progress);
-            record(target, id, null, "本地文件", progress); saved = true;
+            record(target, id, null, "本地文件", progress, null); saved = true;
         } finally { if (!saved) remove(target); }
     }
     private File destination(boolean split, long size) throws IOException {
@@ -405,22 +470,30 @@ final class Transfers {
             while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
         }
     }
-    private void record(File target, String expected, Catalog.Release release, String source, Progress progress) throws Exception {
+    private void record(File target, String expected, Catalog.Release release, String source, Progress progress,
+                        PausedDownload checkpoint) throws Exception {
         synchronized (Transfers.class) {
-            File previous = pending();
             PackageInfo info = apps.verify(target, expected, release);
-            long size = release != null && release.playFiles != null ? release.size : target.length();
-            progress.bytes(size, size);
-            SharedPreferences.Editor record = apps.prefs.edit().putString("ready.file", target.getName()).putString("ready.id", info.packageName)
-                    .putString("ready.version", info.versionName).putLong("ready.code", info.getLongVersionCode()).putString("ready.source", source)
-                    .putBoolean("ready.downgrade", release != null && release.allowDowngrade);
-            String signerKey = "storeSigner." + info.packageName;
-            boolean verifiedMirror = release != null && release.mirrorFile() && !Catalog.mirrorPin(info.packageName).isEmpty();
-            if (release != null && (release.storeFileFor(info.packageName) || verifiedMirror)
-                    && Catalog.listed(info.packageName) && Catalog.pin(info.packageName).isEmpty() && !apps.prefs.contains(signerKey))
-                record.putString(signerKey, Apps.signatures(info, false).iterator().next());
-            if (!record.commit()) throw new IOException("安装包状态保存失败，请重试");
-            if (previous != null && !previous.equals(target)) remove(previous);
+            recordVerified(target, info, release, source, progress, checkpoint);
         }
+    }
+    private void recordVerified(File target, PackageInfo info, Catalog.Release release, String source,
+                                Progress progress, PausedDownload checkpoint) throws IOException {
+        File previous = pending();
+        long size = release != null && release.playFiles != null ? release.size : target.length();
+        progress.bytes(size, size);
+        SharedPreferences.Editor record = apps.prefs.edit().putString("ready.file", target.getName()).putString("ready.id", info.packageName)
+                .putString("ready.version", info.versionName).putLong("ready.code", info.getLongVersionCode()).putString("ready.source", source)
+                .putBoolean("ready.downgrade", release != null && release.allowDowngrade);
+        String signerKey = "storeSigner." + info.packageName;
+        boolean verifiedMirror = release != null && release.mirrorFile() && !Catalog.mirrorPin(info.packageName).isEmpty();
+        if (release != null && (release.storeFileFor(info.packageName) || verifiedMirror)
+                && Catalog.listed(info.packageName) && Catalog.pin(info.packageName).isEmpty() && !apps.prefs.contains(signerKey))
+            record.putString(signerKey, Apps.signatures(info, false).iterator().next());
+        boolean completed = isCurrent(checkpoint) && checkpoint.id.equals(info.packageName);
+        if (completed) clearPaused(record);
+        if (!record.commit()) throw new IOException("安装包状态保存失败，请重试");
+        if (completed) new File(target.getParentFile(), checkpoint.fileName).delete();
+        if (previous != null && !previous.equals(target)) remove(previous);
     }
 }

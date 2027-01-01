@@ -180,6 +180,9 @@ public final class SyncProvider extends ContentProvider {
                             change.putString(key, bounded(extras, key)).putLong(key + "_time", now);
                         }
                     }
+                    if (extras.containsKey("w") && !extras.getString("w", "").equals(state.getString("w", null))) {
+                        change.remove("status_world").remove("status_time_world");
+                    }
                     if (extras.containsKey("a")) {
                         change.putBoolean("alarm_identity", extras.getBoolean("alarm_identity"));
                         change.putInt("alarm_next", extras.getInt("alarm_next", -1));
@@ -219,6 +222,7 @@ public final class SyncProvider extends ContentProvider {
                         result.putString(key, state.getString(key, null));
                         result.putLong(key + "_time", state.getLong(key + "_time", 0));
                     }
+                    result.putBoolean("world_submitted", "submitted".equals(state.getString("status_world", null)));
                     result.putBoolean("alarm_identity", state.getBoolean("alarm_identity", false));
                     result.putInt("alarm_next", state.getInt("alarm_next", -1));
                     return result;
@@ -349,22 +353,29 @@ public final class SyncProvider extends ContentProvider {
                     if ("dnd_recovery".equals(arg)) require(plugin && WatchPlugins.WATCH7.equals(caller));
                     if ("connection".equals(arg) || "modes".equals(arg) || "dnd_setup".equals(arg)
                             || "camera".equals(arg) || "camera_gate".equals(arg)
-                            || "camera_preview".equals(arg) || "weather".equals(arg)) require(plugin);
-                    state.edit().putString("status_" + arg, bounded(extras, "value"))
-                        .putLong("status_time_" + arg, System.currentTimeMillis()).apply();
-                    if ("connection".equals(arg)) notifyAt(WATCH_STATE_EVENT);
+                            || "camera_preview".equals(arg) || "weather".equals(arg) || "world".equals(arg)) require(plugin);
+                    String value = bounded(extras, "value");
+                    if ("world".equals(arg) && extras.containsKey("w")
+                            && !bounded(extras, "w").equals(state.getString("w", null))) return Bundle.EMPTY;
+                    boolean linkChanged = "connection".equals(arg) && !value.equals(watchConnection());
+                    var edit = state.edit().putString("status_" + arg, value)
+                        .putLong("status_time_" + arg, System.currentTimeMillis());
+                    if ("connection".equals(arg)) {
+                        String name = extras.getString("name", "").strip();
+                        if ("connected".equals(value) && !name.isEmpty() && name.length() <= 256) {
+                            edit.putString("watch_connection_name", name);
+                        } else {
+                            edit.remove("watch_connection_name");
+                        }
+                    }
+                    edit.apply();
+                    if (linkChanged) notifyAt(WATCH_STATE_EVENT);
                 }
                 case "health_connection" -> {
                     require(Config.XIAOMI_HEALTH.equals(caller) && Config.trustedForSync(info, Config.XIAOMI_HEALTH));
-                    String status = WatchLink.freshState(state.getString("status_connection", null),
-                        state.getLong("status_time_connection", 0L), System.currentTimeMillis());
-                    int label = switch (status) {
-                        case "connected" -> R.string.xiaomi_badge_connected;
-                        case "disconnected" -> R.string.xiaomi_badge_disconnected;
-                        default -> R.string.xiaomi_badge_unavailable;
-                    };
+                    String status = watchConnection();
                     Bundle result = new Bundle();
-                    result.putString("label", context.getString(label));
+                    result.putString("label", watchConnectionLabel(status));
                     result.putBoolean("connected", "connected".equals(status));
                     return result;
                 }
@@ -434,7 +445,7 @@ public final class SyncProvider extends ContentProvider {
                     todoPluginReadyAt = extras != null && extras.getBoolean("ready") ? SystemClock.elapsedRealtime() : 0;
                 }
                 case "todo_ready" -> {
-                    require(own);
+                    require(own || plugin);
                     Bundle result = new Bundle();
                     result.putBoolean("ready", todoPluginReadyAt > 0
                         && SystemClock.elapsedRealtime() - todoPluginReadyAt <= 120_000L
@@ -487,7 +498,9 @@ public final class SyncProvider extends ContentProvider {
                         WatchDeviceImage.ensureReadable(context, name, pid, uid);
                     }
                     Bundle result = new Bundle();
-                    result.putBoolean("connected", state.getBoolean("watch_battery_connected", false));
+                    String link = watchConnection();
+                    result.putString("link_state", link);
+                    result.putBoolean("connected", batteryConnected(link));
                     result.putInt("level", state.getInt("watch_battery_level", -1));
                     result.putString("name", name);
                     result.putLong("updated_at", state.getLong("watch_battery_time", 0L));
@@ -609,6 +622,28 @@ public final class SyncProvider extends ContentProvider {
         }
     }
 
+    private String watchConnection() {
+        return WatchLink.freshState(state.getString("status_connection", null),
+            state.getLong("status_time_connection", 0L), System.currentTimeMillis());
+    }
+
+    String watchConnectionLabel(String status) {
+        if ("disconnected".equals(status)) return context.getString(R.string.xiaomi_badge_disconnected);
+        if (!"connected".equals(status)) return context.getString(R.string.xiaomi_badge_unavailable);
+        String label = context.getString(R.string.xiaomi_badge_connected);
+        int level = state.getInt("watch_battery_level", -1);
+        if (WatchBatteryBridge.isFreshBattery(batteryConnected(status), level,
+                state.getLong("watch_battery_time", 0L), System.currentTimeMillis())) {
+            return label + " · " + level + "%";
+        }
+        return label;
+    }
+
+    private boolean batteryConnected(String link) {
+        // The plugin posts battery updates asynchronously. A disconnect can arrive first.
+        return !"disconnected".equals(link) && state.getBoolean("watch_battery_connected", false);
+    }
+
     private boolean canReceiveDnd() {
         return state.getBoolean("allow_watch_dnd", false)
             && context.getSystemService(NotificationManager.class).isNotificationPolicyAccessGranted();
@@ -620,7 +655,7 @@ public final class SyncProvider extends ContentProvider {
             if (dndRecoveryDeadline > now || dndSetupDeadline > now || !canReceiveDnd()
                     || !state.getBoolean(Config.DND_RECOVERY, false)
                     || context.getSystemService(PowerManager.class).isPowerSaveMode()
-                    || !DndRecovery.batteryReady(state.getBoolean("watch_battery_connected", false),
+                    || !DndRecovery.batteryReady(batteryConnected(watchConnection()),
                         state.getInt("watch_battery_level", -1), state.getLong("watch_battery_time", 0L),
                         System.currentTimeMillis())) return null;
             dndRecoveryDeadline = now + DndRecovery.REQUEST_MS;
@@ -760,7 +795,7 @@ public final class SyncProvider extends ContentProvider {
                         case "health_pending" -> { return health.pending(session); }
                         case "health_validate" -> {
                             Bundle result = new Bundle();
-                            result.putBoolean("valid", extras != null && health.validate(extras.getLong("generation"), extras.getInt("cursor"), session));
+                            result.putBoolean("valid", health.validate(extras));
                             return result;
                         }
                         case "health_ack" -> health.acknowledge(extras);

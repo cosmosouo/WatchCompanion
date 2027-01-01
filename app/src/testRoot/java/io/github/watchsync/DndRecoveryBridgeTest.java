@@ -70,10 +70,41 @@ public class DndRecoveryBridgeTest {
         assertNull(provider.takeDndRecovery(false));
     }
 
+    @Test public void deviceBadgeOnlyShowsBatteryForFreshConnectedReadings() {
+        long now = System.currentTimeMillis();
+        state.edit().putBoolean("watch_battery_connected", true).putLong("watch_battery_time", now)
+            .putInt("watch_battery_level", 75).apply();
+        String connected = context.getString(R.string.xiaomi_badge_connected);
+        assertEquals(connected + " · 75%", provider.watchConnectionLabel("connected"));
+        assertEquals(context.getString(R.string.xiaomi_badge_disconnected), provider.watchConnectionLabel("disconnected"));
+        assertEquals(context.getString(R.string.xiaomi_badge_unavailable), provider.watchConnectionLabel("unverified"));
+        state.edit().putLong("watch_battery_time", now - WatchBatteryBridge.MAX_AGE_MS - 1).apply();
+        assertEquals(connected, provider.watchConnectionLabel("connected"));
+    }
+
+    @Test public void disconnectOverridesBatteryUntilTheWatchReconnects() {
+        shadowOf(notifications).setNotificationPolicyAccessGranted(true);
+        long now = System.currentTimeMillis();
+        state.edit().putBoolean("allow_watch_dnd", true).putBoolean(Config.DND_RECOVERY, true)
+            .putBoolean("watch_battery_connected", true).putLong("watch_battery_time", now - 1_000)
+            .putInt("watch_battery_level", 75).putString("status_connection", "disconnected")
+            .putLong("status_time_connection", now).apply();
+        Bundle offline = provider.call("get_watch_battery", null, null);
+        assertEquals("disconnected", offline.getString("link_state"));
+        assertFalse(offline.getBoolean("connected"));
+        assertNull(provider.takeDndRecovery(true));
+        state.edit().putString("status_connection", "connected").apply();
+        Bundle online = provider.call("get_watch_battery", null, null);
+        assertEquals("connected", online.getString("link_state"));
+        assertTrue(online.getBoolean("connected"));
+        assertNotNull(provider.takeDndRecovery(true));
+    }
+
     @Test public void automaticClaimRequiresOptInAndSkipsBatterySaverAndManualRequests() {
         shadowOf(notifications).setNotificationPolicyAccessGranted(true);
         state.edit().putBoolean("allow_watch_dnd", true).putBoolean("watch_battery_connected", true)
             .putLong("watch_battery_time", System.currentTimeMillis()).putInt("watch_battery_level", 45).apply();
+        state.edit().putBoolean(Config.DND_RECOVERY_FAST, true).apply();
         assertNull(provider.takeDndRecovery(true));
         state.edit().putBoolean(Config.DND_RECOVERY, true).apply();
         var power = shadowOf(context.getSystemService(PowerManager.class));
@@ -118,10 +149,13 @@ public class DndRecoveryBridgeTest {
     @Test public void automaticQueriesAreOptInAndFollowTheModesCategory() {
         state.edit().putBoolean(Config.SyncCategory.MODES.key, true).putBoolean(Config.DND, true).apply();
         assertFalse(Config.enabled(state, Config.DND_RECOVERY, false));
-        state.edit().putBoolean(Config.DND_RECOVERY, true).apply();
+        assertFalse(Config.enabled(state, Config.DND_RECOVERY_FAST, false));
+        state.edit().putBoolean(Config.DND_RECOVERY, true).putBoolean(Config.DND_RECOVERY_FAST, true).apply();
         assertTrue(Config.enabled(state, Config.DND_RECOVERY, false));
+        assertTrue(Config.enabled(state, Config.DND_RECOVERY_FAST, false));
         state.edit().putBoolean(Config.SyncCategory.MODES.key, false).apply();
         assertFalse(Config.enabled(state, Config.DND_RECOVERY, false));
+        assertFalse(Config.enabled(state, Config.DND_RECOVERY_FAST, false));
     }
 
     @Test public void missingPermissionStaleOrInvalidCommandIsNotAnAcceptedRecovery() {

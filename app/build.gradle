@@ -8,8 +8,8 @@ android {
         applicationId 'cn.watchcompanion.toolbox'
         minSdk 28
         targetSdk 34
-        versionCode 19
-        versionName '2.0.8'
+        versionCode 20
+        versionName '2.0.9'
     }
     buildFeatures {
         buildConfig = true

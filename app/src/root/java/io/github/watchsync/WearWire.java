@@ -291,6 +291,18 @@ final class WearWire {
         return waiter == null ? null : waiter.invoke(null, task, 4L, TimeUnit.SECONDS);
     }
 
+    static String singleNodeName(Object nodes) {
+        if (!(nodes instanceof java.util.Collection<?> list) || list.size() != 1) return "";
+        try {
+            Object node = list.iterator().next();
+            Method displayName = method(node.getClass(), "getDisplayName");
+            if (displayName != null && displayName.invoke(node) instanceof String name) return name.strip();
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            // Some plugin versions expose only the node ID.
+        }
+        return "";
+    }
+
     String nodeId(Object node) {
         if (node == null) return null;
         try {

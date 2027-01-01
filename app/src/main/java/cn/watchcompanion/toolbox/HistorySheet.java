@@ -283,6 +283,6 @@ final class HistorySheet {
         }
 
         u.gap(sheet.body, DesignTokens.SPACE_3);
-        sheet.body.addView(u.type("回退到更低版本时仍强制核验包名与发布者签名；若使用系统标准安装器降级，Android 可能需要先卸载新版，或切换 Shizuku / Dhizuku / Root 安装器。", 12, u.muted, 400));
+        sheet.body.addView(u.type(u.tr("系统拒绝安装旧版时，可尝试静默安装。若需先卸载新版，请提前备份应用数据"), 12, u.muted, 400));
     }
 }

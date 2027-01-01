@@ -35,7 +35,7 @@ public class HealthSyncStatusTest {
 
     @Test public void scaleLabelSeparatesPreviousReceiptsAndConflictsFromNewWrites() {
         String old = WatchSyncFacade.scaleResult(0, 0, true, true);
-        assertTrue(old.contains("S200"));
+        assertFalse(old.contains("S200"));
         assertTrue(old.contains("未重复写入"));
         assertTrue(old.contains("手动输入"));
         assertFalse(old.contains("已是最新"));

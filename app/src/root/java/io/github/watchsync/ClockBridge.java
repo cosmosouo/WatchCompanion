@@ -82,8 +82,7 @@ final class ClockBridge {
 
     private long checkCommands() {
         flushEvents();
-        if (Config.enabled(prefs, Config.ALARMS, false) || Config.enabled(prefs, Config.BEDTIME, false)
-                || Config.enabled(prefs, Config.TIMERS, false)) {
+        if (Config.enabled(prefs, Config.ALARMS, false) || Config.enabled(prefs, Config.TIMERS, false)) {
             processCommands();
             return ObservedRefresh.RETRY_MS;
         }
@@ -112,8 +111,8 @@ final class ClockBridge {
                     output.putInt("alarm_next", alarmIdentity.nextId());
                 }
             }
+            readSnapshot(output, "b", this::wakeSnapshot);
         }
-        if (Config.enabled(prefs, Config.BEDTIME, false)) readSnapshot(output, "b", this::wakeSnapshot);
         if (Config.sleepSyncEnabled(prefs)) readSnapshot(output, "sleep", this::sleepSchedule);
         if (Config.enabled(prefs, Config.WORLD, false)) {
             readSnapshot(output, "w", () -> WorldClockBridge.snapshot(context.getContentResolver()));
@@ -273,14 +272,13 @@ final class ClockBridge {
                 }
                 endTimer();
                 boolean wake = id == Integer.MIN_VALUE;
-                if (!Config.enabled(prefs, Config.RING, false)
+                if (!Config.enabled(prefs, Config.ALARMS, false)
                         || (Integer) Reflect.get(alarm, "type") != 0) return;
                 int watchId;
                 if (wake) {
-                    if (!Config.enabled(prefs, Config.BEDTIME, false)) return;
                     watchId = WearBridge.WAKE_ID;
                 } else {
-                    if (!Config.enabled(prefs, Config.ALARMS, false) || id < 0) return;
+                    if (id < 0) return;
                     watchId = ensureWatchIdForPhoneAlarm(id);
                     if (watchId < 0) return;
                 }
@@ -500,7 +498,7 @@ final class ClockBridge {
     }
 
     private void applyAlarmAlertAction(String operation, long session, int watchId) {
-        if (!Config.enabled(prefs, Config.RING, false)) return;
+        if (!Config.enabled(prefs, Config.ALARMS, false)) return;
         Object alarm = ringingAlarm;
         long activeSession = ringingSession;
         int activeWatchId = ringingWatchId;
@@ -518,7 +516,6 @@ final class ClockBridge {
             return;
         }
         boolean wake = activePhoneId == Integer.MIN_VALUE;
-        if (wake ? !Config.enabled(prefs, Config.BEDTIME, false) : !Config.enabled(prefs, Config.ALARMS, false)) return;
         if (fallbackActive && activeWatchId < 0) {
             activeWatchId = wake ? WearBridge.WAKE_ID : alarmIdentity.currentId(activePhoneId);
         }
@@ -609,7 +606,7 @@ final class ClockBridge {
         boolean enabled = active == 1;
         boolean sameTime = hour == currentHour && minute == currentMinute;
         if (!enabled && ringingAlarm != null && id == ringingId && sameTime) {
-            if (Config.enabled(prefs, Config.RING, false)) applyAlarmAlertAction("alarm_dismiss", 0L, watchId);
+            applyAlarmAlertAction("alarm_dismiss", 0L, watchId);
             if (currentDays != 0) return false;
         }
         java.lang.reflect.Method toggle = sameTime ? enableAlarmMethod(helper) : null;

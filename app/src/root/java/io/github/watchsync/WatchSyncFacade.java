@@ -5,9 +5,11 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.provider.Telephony;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -26,31 +28,16 @@ public final class WatchSyncFacade {
     public static final String CAT_CALENDAR = Config.SyncCategory.CALENDAR.key;
     public static final String CAT_MODES = Config.SyncCategory.MODES.key;
     public static final String CAT_NOTIFICATIONS = Config.SyncCategory.NOTIFICATIONS.key;
-    public static final String CAT_CAMERA = Config.SyncCategory.CAMERA.key;
     public static final String CAT_SYSTEM_APPS = Config.SyncCategory.SYSTEM_APPS.key;
 
     public static final String KEY_ALARMS = Config.ALARMS;
-    public static final String KEY_RING = Config.RING;
     public static final String KEY_TIMERS = Config.TIMERS;
-    public static final String KEY_BEDTIME = Config.BEDTIME;
     public static final String KEY_WORLD = Config.WORLD;
     public static final String KEY_DND = Config.DND;
     public static final String KEY_DND_RECOVERY = Config.DND_RECOVERY;
+    public static final String KEY_DND_RECOVERY_FAST = Config.DND_RECOVERY_FAST;
     public static final String KEY_SLEEP_SCHEDULE = Config.SLEEP_SCHEDULE;
-    public static final String KEY_CAMERA_PREVIEW = Config.CAMERA_PREVIEW;
-    public static final String KEY_CAMERA_OPEN = Config.CAMERA_OPEN;
-    public static final String KEY_CAMERA_SHUTTER = Config.CAMERA_SHUTTER;
-    public static final String KEY_CAMERA_PROBE = Config.CAMERA_PROBE;
-    public static final String KEY_SMS = Config.SMS;
-    public static final String KEY_MSG = Config.MSG;
-    public static final String KEY_EVENTS = Config.EVENTS;
-    public static final String KEY_EVENT_WRITES = Config.EVENT_WRITES;
-    public static final String KEY_SHIFTS = Config.SHIFTS;
-    public static final String KEY_SHIFT_ALERTS = Config.SHIFT_ALERTS;
-    public static final String KEY_CALENDAR = Config.CALENDAR;
-    public static final String KEY_NOTES = Config.NOTES;
-    public static final String KEY_TODOS = Config.TODOS;
-    public static final String KEY_TODO_WRITES = Config.TODO_WRITES;
+    public static final String KEY_CAMERA_CONTROL = Config.CAMERA_CONTROL;
     public static final String KEY_WEATHER = Config.WEATHER;
     public static final String KEY_RECORDINGS = Config.RECORDINGS;
     public static final String KEY_XIAOMI_BUDS = Config.XIAOMI_BUDS;
@@ -58,7 +45,6 @@ public final class WatchSyncFacade {
     public static final String KEY_XIAOMI_DEVICE_CENTER = Config.XIAOMI_DEVICE_CENTER;
     public static final String KEY_XIAOMI_HEALTH_DATA = Config.XIAOMI_HEALTH_DATA;
     public static final String KEY_SCALE_EXPORT = Config.SCALE_EXPORT;
-    public static final String KEY_SCALE_COMPOSITION = Config.SCALE_COMPOSITION;
     public static final String KEY_SHM = Config.HEALTH;
     public static final String KEY_SHEALTH_DEV_MODE = Config.SHEALTH_DEV_MODE;
     public static final String KEY_SHEALTH_REGION = Config.SHEALTH_REGION;
@@ -166,7 +152,7 @@ public final class WatchSyncFacade {
     public static boolean saveSyncSwitch(Context context, String key, boolean value) {
         SharedPreferences prefs = remotePreferences();
         if (prefs == null) return false;
-        if (Config.XIAOMI_HEALTH_DATA.equals(key) || Config.SCALE_EXPORT.equals(key) || Config.SCALE_COMPOSITION.equals(key)) {
+        if (Config.XIAOMI_HEALTH_DATA.equals(key) || Config.SCALE_EXPORT.equals(key)) {
             boolean ok = saveHealthSwitch(context, prefs, key, value);
             if (ok) refreshBridge(context);
             return ok;
@@ -178,7 +164,11 @@ public final class WatchSyncFacade {
             saved = false;
         }
         if (!saved) return false;
+        if (Config.DND_RECOVERY_FAST.equals(key)) return true;
         SharedPreferences local = localBridgeState(context);
+        if (!value && (Config.WORLD.equals(key) || CAT_CLOCK.equals(key))) {
+            local.edit().remove("w_source").remove("status_world").remove("status_time_world").apply();
+        }
         if (Config.DND_RECOVERY.equals(key)) {
             local.edit().putBoolean(Config.DND_RECOVERY, value).apply();
             return true;
@@ -200,13 +190,10 @@ public final class WatchSyncFacade {
                 try { SyncProvider.call(context, "buds_refresh", null, null); } catch (Throwable ignored) {}
             }
         }
-        boolean cameraPaused = CAT_CAMERA.equals(key) && !value;
-        if ((Config.CAMERA_PROBE.equals(key) && !value) || cameraPaused) {
+        if (Config.CAMERA_CONTROL.equals(key) || CAT_SYSTEM_APPS.equals(key)) {
             local.edit().remove("status_camera").remove("status_time_camera")
-                    .remove("status_camera_gate").remove("status_time_camera_gate").apply();
-        }
-        if (Config.CAMERA_PREVIEW.equals(key) || cameraPaused) {
-            local.edit().remove("status_camera_preview").apply();
+                    .remove("status_camera_gate").remove("status_time_camera_gate")
+                    .remove("status_camera_preview").remove("status_time_camera_preview").apply();
         }
         refreshBridge(context);
         return true;
@@ -230,8 +217,7 @@ public final class WatchSyncFacade {
                     (healthReady && prefs.getBoolean(Config.XIAOMI_HEALTH_DATA, false)) ? healthMetricMask(context) : 0,
                     false, false);
             setHealthMask(context, "scale_configure",
-                    healthReady ? scaleMask(prefs, prefs.getBoolean(Config.SCALE_EXPORT, false),
-                            prefs.getBoolean(Config.SCALE_COMPOSITION, true)) : 0,
+                    healthReady && prefs.getBoolean(Config.SCALE_EXPORT, false) ? ScaleExchange.ALL : 0,
                     false, false);
         } catch (Throwable ignored) {}
     }
@@ -253,11 +239,6 @@ public final class WatchSyncFacade {
         return false;
     }
 
-    private static int scaleMask(SharedPreferences prefs, boolean enabled, boolean composition) {
-        if (!enabled) return 0;
-        return composition ? (ScaleExchange.WEIGHT | ScaleExchange.COMPOSITION) : ScaleExchange.WEIGHT;
-    }
-
     private static boolean setHealthMask(Context context, String method, int mask, boolean authorize, boolean revoke) {
         try {
             Bundle options = new Bundle();
@@ -272,30 +253,18 @@ public final class WatchSyncFacade {
     }
 
     private static boolean saveHealthSwitch(Context context, SharedPreferences prefs, String key, boolean value) {
-        boolean previous = prefs.getBoolean(key, Config.SCALE_COMPOSITION.equals(key));
+        boolean previous = prefs.getBoolean(key, false);
         boolean forward = Config.XIAOMI_HEALTH_DATA.equals(key);
         String method = forward ? "health_configure" : "scale_configure";
-        int oldMask = forward
-                ? (previous ? healthMetricMask(context) : 0)
-                : scaleMask(prefs, prefs.getBoolean(Config.SCALE_EXPORT, false), prefs.getBoolean(Config.SCALE_COMPOSITION, true));
-        int newMask;
-        if (Config.XIAOMI_HEALTH_DATA.equals(key)) {
-            newMask = value ? healthMetricMask(context) : 0;
-        } else if (Config.SCALE_EXPORT.equals(key)) {
-            newMask = scaleMask(prefs, value, prefs.getBoolean(Config.SCALE_COMPOSITION, true));
-        } else {
-            newMask = scaleMask(prefs, prefs.getBoolean(Config.SCALE_EXPORT, false), value);
-        }
-        boolean narrowing = (oldMask & newMask) != oldMask;
-        boolean revoke = !value && !Config.SCALE_COMPOSITION.equals(key);
-        if ((narrowing || revoke) && !setHealthMask(context, method, newMask, false, revoke)) return false;
+        if (!value && !setHealthMask(context, method, 0, false, true)) return false;
         try {
             if (!prefs.edit().putBoolean(key, value).commit()) return false;
         } catch (RuntimeException ignored) {
             return false;
         }
-        boolean authorize = value && !Config.SCALE_COMPOSITION.equals(key);
-        if (narrowing || revoke || setHealthMask(context, method, newMask, authorize, false)) return true;
+        if (!value) return true;
+        int mask = forward ? healthMetricMask(context) : ScaleExchange.ALL;
+        if (setHealthMask(context, method, mask, true, false)) return true;
         try { prefs.edit().putBoolean(key, previous).commit(); } catch (RuntimeException ignored) {}
         return false;
     }
@@ -402,14 +371,14 @@ public final class WatchSyncFacade {
     public static SyncStatus scaleExportStatus(Context context) {
         try {
             Bundle state = SyncProvider.call(context, "scale_status", null, null);
-            if (state == null) return new SyncStatus("等待体脂秤数据", SyncTone.WAITING);
+            if (state == null) return new SyncStatus("等待称重数据", SyncTone.WAITING);
             int added = state.getInt("added", 0);
             int conflicts = state.getInt("conflicts", 0);
             String code = state.getString("status", "");
             String label = switch (code) {
-                case "pending" -> "已获取体脂秤记录，打开三星健康后将自动写入";
+                case "pending" -> "已获取称重记录，打开三星健康后将自动写入";
                 case "destination_error" -> "写入三星健康失败，请确认三星健康已登录";
-                case "account_changed" -> "检测到账号切换，请重新开启体脂秤导出";
+                case "account_changed" -> "检测到账号切换，请重新开启称重数据同步";
                 case "scale_missing" -> "未检测到绑定的体重秤或体脂秤，请在小米运动健康的设备页确认";
                 case "scale_model_unknown" -> "发现称重设备，但型号暂不支持，未导出记录";
                 case "scale_not_owner" -> "已发现秤，但未确认当前账号是设备所有者，已暂停导出";
@@ -421,24 +390,24 @@ public final class WatchSyncFacade {
                 case "xiaomi_unavailable" -> "等待小米账号确认，请打开小米运动健康并确认已登录";
                 case "samsung_unavailable" -> "等待三星账号确认，请打开三星健康并确认已登录";
                 case "account_unavailable" -> "等待账号就绪，请打开三星健康和小米运动健康并确认已登录";
-                case "waiting" -> state.getBoolean("s200") ? "已识别米家 S200，等待近 30 天的称重记录（仅体重）"
+                case "waiting" -> state.getBoolean("s200") ? "已识别体重秤，等待近 30 天的称重记录"
                         : "两端账号和本人绑定的秤已确认，等待称重记录";
                 case "written", "previously_imported" -> scaleResult(added, conflicts, state.getBoolean("s200"),
                         code.equals("previously_imported"));
-                default -> "等待小米运动健康读取小米体脂秤记录";
+                default -> "等待小米运动健康读取称重记录";
             };
             return syncStatus(code, label, conflicts);
         } catch (Throwable ignored) {
-            return new SyncStatus("等待体脂秤导出桥接就绪", SyncTone.WAITING);
+            return new SyncStatus("等待称重数据同步就绪", SyncTone.WAITING);
         }
     }
 
-    static String scaleResult(int added, int conflicts, boolean s200, boolean previous) {
+    static String scaleResult(int added, int conflicts, boolean weightOnly, boolean previous) {
         if (conflicts > 0) return "部分记录存在时间戳冲突，已保留三星健康原有记录";
         String result = previous ? "已有导入回执，本次未重复写入"
                 : added > 0 ? "已向三星健康导入 " + added + " 条称重记录" : "三星健康体重记录已是最新";
-        if (!s200) return result;
-        return "已识别米家 S200。" + result + "。三星健康可能将导入的体重标为「手动输入」";
+        if (!weightOnly) return result;
+        return result + "。三星健康可能将导入的体重标为「手动输入」";
     }
 
     public static boolean isXiaomiHealthReady(Context context) {
@@ -477,14 +446,31 @@ public final class WatchSyncFacade {
 
     private static final String WAITING_FOR_WATCH = "等待手表连接状态回报";
 
-    public static String watchConnectionLabel(Context context) {
-        SharedPreferences state = localBridgeState(context);
-        return connectionLabel(state, state.getLong("status_time_connection", 0L), System.currentTimeMillis());
+    public static String phoneName(Context context) {
+        try {
+            String name = Settings.Global.getString(context.getContentResolver(), Settings.Global.DEVICE_NAME);
+            if (name != null && !name.isBlank()) return name.strip();
+        } catch (RuntimeException ignored) { }
+        return Build.MODEL == null || Build.MODEL.isBlank() || Build.UNKNOWN.equals(Build.MODEL) ? "手机" : Build.MODEL;
     }
 
-    private static String connectionLabel(SharedPreferences state, long stamp, long now) {
+    public static String watchName(Context context) {
+        SharedPreferences state = localBridgeState(context);
+        String link = WatchLink.freshState(state.getString("status_connection", ""),
+                state.getLong("status_time_connection", 0L), System.currentTimeMillis());
+        return "connected".equals(link) ? state.getString("watch_connection_name", "手表") : "手表";
+    }
+
+    public static String watchConnectionLabel(Context context) {
+        SharedPreferences state = localBridgeState(context);
+        return connectionLabel(context, state, state.getLong("status_time_connection", 0L), System.currentTimeMillis());
+    }
+
+    private static String connectionLabel(Context context, SharedPreferences state, long stamp, long now) {
         String raw = WatchLink.freshState(state.getString("status_connection", ""), stamp, now);
-        if ("connected".equals(raw)) return "手表已通过 Galaxy Wearable 连接";
+        if ("connected".equals(raw)) {
+            return state.getString("watch_connection_name", "手表") + "已通过 Galaxy Wearable 连接到" + phoneName(context);
+        }
         if ("disconnected".equals(raw)) return "Galaxy Wearable 当前未连接手表";
         return WAITING_FOR_WATCH;
     }
@@ -496,14 +482,15 @@ public final class WatchSyncFacade {
             private boolean stopped;
             private final Runnable expire = () -> display.accept(WAITING_FOR_WATCH);
             @Override public void onSharedPreferenceChanged(SharedPreferences prefs, String key) {
-                if (key == null || "status_connection".equals(key) || "status_time_connection".equals(key)) update();
+                if (key == null || "status_connection".equals(key) || "status_time_connection".equals(key)
+                        || "watch_connection_name".equals(key)) update();
             }
             void update() {
                 if (stopped) return;
                 handler.removeCallbacks(expire);
                 long stamp = state.getLong("status_time_connection", 0L);
                 long now = System.currentTimeMillis();
-                display.accept(connectionLabel(state, stamp, now));
+                display.accept(connectionLabel(context, state, stamp, now));
                 if (stamp > 0 && stamp <= now && now - stamp <= WatchLink.MAX_AGE_MS) {
                     handler.postDelayed(expire, WatchLink.MAX_AGE_MS - (now - stamp) + 1);
                 }
@@ -723,13 +710,13 @@ public final class WatchSyncFacade {
     static String dndRecoveryLabel(String status, long age) {
         boolean recent = age >= 0 && age < DndRecovery.REQUEST_MS;
         return switch (status) {
-            case "requested" -> recent ? "正在联系手机上的 Watch7 插件…" : "插件未及时响应，请检查模块和连接";
+            case "requested" -> recent ? "正在联系手机上的手表插件…" : "插件未及时响应，请检查模块和连接";
             case "submitted" -> recent ? "查询已发出，等待手表上报勿扰变化…" : "未收到新的勿扰指令，请核对两端状态";
             case "received" -> recent ? "已收到手表指令，正在核对手机状态…" : "已收到手表指令，请核对手机状态";
             case "verified" -> "上次收到手表指令后，手机勿扰状态与指令一致";
             case "mismatch" -> "手机状态与手表指令不一致，请检查定时勿扰或其他规则";
             case "unavailable" -> "已收到手表指令，无法核对手机状态，请检查勿扰权限";
-            case "single_required" -> "请仅连接一块 Watch7，待连接稳定后重试";
+            case "single_required" -> "请仅连接一块手表，待连接稳定后重试";
             case "busy" -> "刚刚已发起查询，请稍后再试";
             case "cancelled" -> "同步状态已变化，本次查询已取消";
             case "failed" -> "未能确认查询已发出，请检查连接后重试";
@@ -780,8 +767,8 @@ public final class WatchSyncFacade {
         return switch (runtimeStatus(context, "status_dnd_setup")) {
             case "queued" -> "上次请求已提交，请切换手机勿扰并观察手表";
             case "failed" -> "未能提交，请检查手表连接后重试";
-            case "single_required" -> "请只连接一块 Watch7 后重试";
-            default -> "手机开关勿扰时手表不响应？尝试开启手表端同步";
+            case "single_required" -> "请只连接一块手表后重试";
+            default -> "手机切换勿扰后手表没跟上？尝试开启手表同步";
         };
     }
 
@@ -872,7 +859,9 @@ public final class WatchSyncFacade {
 
     public static String cameraProbeStatusLabel(Context context) {
         String stage = runtimeStatus(context, "status_camera");
-        if (stage.isEmpty()) return "等待手表端相机探测信号";
+        String gate = runtimeStatus(context, "status_camera_gate");
+        if ("watch_app_hidden".equals(gate)) return "手表上的相机控制器入口已隐藏";
+        if (stage.isEmpty()) return "检查连接权限，找回手表上的相机入口";
         String stageName = switch (stage) {
             case "handshake" -> "握手阶段";
             case "open" -> "拉起相机";
@@ -882,12 +871,7 @@ public final class WatchSyncFacade {
             case "shutter" -> "快门控制";
             default -> stage;
         };
-        String gate = runtimeStatus(context, "status_camera_gate");
-        String gateText = switch (gate) {
-            case "watch_app_hidden" -> "手表端未解锁相机控制器入口（需重新配对或刷入系统策略）";
-            default -> gate;
-        };
-        return gateText.isEmpty() ? ("最近阶段：" + stageName) : ("最近阶段：" + stageName + " · " + gateText);
+        return "最近阶段：" + stageName;
     }
 
     public static String runtimeStatus(Context context, String key) {
@@ -987,7 +971,7 @@ public final class WatchSyncFacade {
             };
         }
         List<JSONObject> rows = PairingSetup.rows(json);
-        if (rows.isEmpty()) return "未检测到已安装的三星配套组件，请先在应用更新页安装。";
+        if (rows.isEmpty()) return "未检测到已安装的三星配套组件，请先在首页安装。";
         StringBuilder sb = new StringBuilder();
         boolean miui = json.optBoolean("miui");
         boolean verifiedOps = miui && json.optBoolean("verifiedOps");

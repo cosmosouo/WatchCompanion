@@ -59,17 +59,15 @@ final class CalendarBridge {
         // The legacy writer omits the recurrence rule and otherwise creates a one-off copy.
         module.hook(insertLegacy).intercept(chain ->
             Integer.valueOf(0).equals(repeat.invoke(chain.getArg(3))) ? chain.proceed() : null);
-        module.hook(request).intercept(chain -> eventsEnabled(options) ? chain.proceed() : null);
-        module.hook(requestNode).intercept(chain -> eventsEnabled(options) ? chain.proceed() : null);
-        module.hook(perform).intercept(chain -> eventsEnabled(options) ? chain.proceed() : null);
-        module.hook(update).intercept(chain -> eventsEnabled(options)
-            && Config.enabled(options, Config.EVENT_WRITES, true)
+        module.hook(request).intercept(chain -> canSync(context, options) ? chain.proceed() : null);
+        module.hook(requestNode).intercept(chain -> canSync(context, options) ? chain.proceed() : null);
+        module.hook(perform).intercept(chain -> canSync(context, options) ? chain.proceed() : null);
+        module.hook(update).intercept(chain -> canSync(context, options)
             && context.checkSelfPermission(Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
                 ? chain.proceed() : false);
         var main = new Handler(Looper.getMainLooper());
         Runnable refresh = () -> {
-            if (eventsEnabled(options)
-                    && context.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) {
+            if (canSync(context, options)) {
                 WatchModule.safely("start native calendar sync", () -> {
                     advertise.invoke(newManager.newInstance(context));
                     request.invoke(getInstance.invoke(companion, context));
@@ -77,12 +75,16 @@ final class CalendarBridge {
             }
         };
         module.keepPreferenceListener(options, (preferences, key) -> {
-            if (Config.EVENTS.equals(key) || Config.SyncCategory.CALENDAR.key.equals(key)) main.post(refresh);
+            if (Config.SyncCategory.CALENDAR.key.equals(key)) main.post(refresh);
         });
         main.post(refresh);
     }
 
-    private static boolean eventsEnabled(SharedPreferences options) {
-        return Config.enabled(options, Config.EVENTS, true);
+    private static boolean canSync(Context context, SharedPreferences options) {
+        return Config.SyncCategory.CALENDAR.enabled(options) && canRead(context);
+    }
+
+    static boolean canRead(Context context) {
+        return context.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED;
     }
 }

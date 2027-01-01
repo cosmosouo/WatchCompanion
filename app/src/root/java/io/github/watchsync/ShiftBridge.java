@@ -90,8 +90,7 @@ final class ShiftBridge {
             });
         }
         owner.keepPreferenceListener(options, (preferences, key) -> {
-            if (Config.SHIFTS.equals(key) || Config.SHIFT_ALERTS.equals(key) || Config.EVENTS.equals(key)
-                    || Config.SyncCategory.CALENDAR.key.equals(key)) refresh();
+            if (Config.SyncCategory.CALENDAR.key.equals(key)) refresh();
         });
         refresh();
         worker.scheduleWithFixedDelay(() -> {
@@ -108,7 +107,7 @@ final class ShiftBridge {
     }
 
     private boolean enabled() {
-        return Config.enabled(options, Config.SHIFTS, false) && Config.enabled(options, Config.EVENTS, true);
+        return Config.SyncCategory.CALENDAR.enabled(options);
     }
 
     private void reconcile() throws Exception {
@@ -194,7 +193,7 @@ final class ShiftBridge {
         }
         LocalDate today = LocalDate.now(zone);
         return ShiftPlan.project(Instant.ofEpochMilli(anchor).atZone(zone).toLocalDate(), today, 90,
-            types, positions, reminderSwitch.getBoolean(plan) && Config.enabled(options, Config.SHIFT_ALERTS, false), zone);
+            types, positions, reminderSwitch.getBoolean(plan), zone);
     }
 
     private long findCalendar() {

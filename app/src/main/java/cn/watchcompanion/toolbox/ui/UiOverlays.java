@@ -58,6 +58,7 @@ public final class UiOverlays {
         private UiControls c;
         private final MaxHeightLinearLayout content;
         private final View handle;
+        private final LinearLayout heading;
         private final TextView titleView;
         private final ImageButton closeButton;
         private final View headerDivider;
@@ -84,7 +85,7 @@ public final class UiOverlays {
             content.addView(handleWrap, DesignTokens.MATCH, DesignTokens.WRAP);
 
             // Header row
-            LinearLayout heading = c.row();
+            heading = c.row();
             c.pad(heading, DesignTokens.SPACE_5, 4, DesignTokens.SPACE_2, 8);
             this.titleView = c.sheetTitle(title);
             c.weight(heading, titleView);
@@ -156,6 +157,19 @@ public final class UiOverlays {
 
         public void setTitle(String title) {
             titleView.setText(title);
+        }
+
+        public void addHeaderView(View view) {
+            titleView.setLayoutParams(new LinearLayout.LayoutParams(DesignTokens.WRAP, DesignTokens.WRAP));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, DesignTokens.WRAP, 1f);
+            params.setMarginStart(t.dp(DesignTokens.SPACE_3));
+            heading.addView(view, heading.indexOfChild(closeButton), params);
+        }
+
+        public void resetResultsScroll() {
+            // Keep the search field in place as filtering shortens a bottom-aligned sheet.
+            viewport.setMinimumHeight(viewport.getHeight());
+            viewport.scrollTo(0, 0);
         }
 
         public void clearBody() {

@@ -164,7 +164,10 @@ public class StoreSelectionTest {
         List<String> ids = Arrays.asList("com.sec.android.app.shealth", "com.samsung.android.app.watchmanager", "com.google.android.wearable.app.cn",
                 "com.samsung.android.swsportplugin", "com.samsung.android.shealthmonitor", "com.sec.android.easyMover", "com.samsung.android.samsungpay.gear");
         List<String> labels = new ArrayList<>(); texts(root(), labels);
-        assertEquals(ids, new Apps(activity).ids()); assertEquals(1, labels.indexOf("/ 3 已安装") - labels.indexOf("1"));
+        assertEquals(ids, new Apps(activity).ids());
+        assertFalse(labels.contains("必装应用"));
+        assertTrue(labels.contains("必装：1/3 已安装"));
+        assertTrue(labels.contains("可选：2/4 已安装"));
         int previous = labels.indexOf("必装"); assertTrue(previous >= 0);
         for (int i = 0; i < names.size(); i++) {
             if (i == 3) { assertTrue(labels.indexOf("可选") > previous); previous = labels.indexOf("可选"); }

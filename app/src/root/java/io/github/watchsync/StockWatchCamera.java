@@ -66,7 +66,7 @@ final class StockWatchCamera {
         advertisement = context.getSharedPreferences("io.github.watchsync.camera_oobe", Context.MODE_PRIVATE);
     }
 
-    boolean enabled() { return Config.enabled(options, Config.CAMERA_PREVIEW, false); }
+    boolean enabled() { return Config.enabled(options, Config.CAMERA_CONTROL, false); }
 
     static boolean shouldEnableWatchController(boolean cameraCategoryOn) {
         return cameraCategoryOn;
@@ -227,7 +227,7 @@ final class StockWatchCamera {
     }
 
     boolean wantsWatchAppEnabled() {
-        return shouldEnableWatchController(Config.SyncCategory.CAMERA.enabled(options));
+        return shouldEnableWatchController(enabled());
     }
 
     boolean protectsAdvertisedController() {
@@ -276,6 +276,7 @@ final class StockWatchCamera {
     }
 
     private boolean phoneReady() {
+        if (!BluetoothCameraPreview.bluetoothAllowed(context)) return false;
         Bundle info = SyncProvider.call(context, "camera_supported", null, null);
         return info != null && info.getBoolean("available") && info.getBoolean("bluetooth");
     }
@@ -392,11 +393,8 @@ final class StockWatchCamera {
                     if (!paused && "streaming".equals(phase)
                             && CameraProbe.freshShutter(issued, 0, SystemClock.elapsedRealtimeNanos())) {
                         DiagnosticLog.camera("shutter", "request");
-                        Bundle request = new Bundle();
-                        request.putLong("issued", issued);
-                        request.putLong("session", session);
-                        Bundle accepted = SyncProvider.call(context, "camera_shutter", null, request);
-                        if (accepted == null || !accepted.getBoolean("accepted")) send(source, "on-cancel-capture", "");
+                        requestShutter(source, issued);
+                        wear.status("camera", "shutter");
                     } else send(source, "on-cancel-capture", "");
                     return;
                 }
@@ -440,6 +438,18 @@ final class StockWatchCamera {
             DiagnosticLog.camera("command_dropped", "missing camera capability for " + command);
             return;
         }
+        if (!enabled()) return;
+        String mirroringType = "notify-camera-controller-mirroring-type".equals(command)
+            ? new JSONObject(value).optString("mirroringType") : null;
+        String stage = CameraProbe.stage(CameraProbe.PATH, command, mirroringType);
+        if (stage != null) wear.status("camera", stage);
+        // Keep basic controls available when Bluetooth preview lacks permission.
+        if (session == 0 && ("open".equals(stage) || "shutter".equals(stage)) && !phoneReady()) {
+            if (!CameraProbe.freshShutter(issued, 0, SystemClock.elapsedRealtimeNanos())) return;
+            if ("open".equals(stage)) wear.openXiaomiCamera(issued, 0L);
+            else requestShutter(source, issued);
+            return;
+        }
         long now = SystemClock.elapsedRealtime();
         if (!source.equals(offeredBy) || now - offeredAt > 12_000) {
             offeredBy = source;
@@ -451,7 +461,6 @@ final class StockWatchCamera {
         }
         switch (command) {
             case "notify-camera-controller-mirroring-type" -> {
-                String mirroringType = new JSONObject(value).optString("mirroringType");
                 btRequested = "bt".equals(mirroringType);
                 if (btRequested) btCapableNodes.add(source);
                 else DiagnosticLog.camera("mirroring_type", "unsupported mirroringType=" + mirroringType);
@@ -467,6 +476,14 @@ final class StockWatchCamera {
         } else if (openRequested && !btRequested) {
             DiagnosticLog.camera("start_deferred", "waiting for bt mirroringType on " + command);
         }
+    }
+
+    private void requestShutter(String source, long issued) throws Exception {
+        Bundle request = new Bundle();
+        request.putLong("issued", issued);
+        request.putLong("session", session);
+        Bundle accepted = SyncProvider.call(context, "camera_shutter", null, request);
+        if (accepted == null || !accepted.getBoolean("accepted")) send(source, "on-cancel-capture", "");
     }
 
     private void start(String source, long issued) throws Exception {

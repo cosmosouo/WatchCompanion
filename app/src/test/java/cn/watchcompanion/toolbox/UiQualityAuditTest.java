@@ -12,6 +12,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.CheckBox;
+import android.widget.EditText;
 import android.widget.ImageButton;
 import android.widget.RadioButton;
 import android.widget.ScrollView;
@@ -103,6 +104,7 @@ public class UiQualityAuditTest {
             MainActivity activity = controller.get();
             View content = layoutAt(activity, 390, 844);
             assertTouchTargetsAndBounds(content, activity.getResources().getDisplayMetrics().density);
+            assertUpdateChoices(content);
             capture(content, "updates-light.png");
 
             click(content, "更新源");
@@ -115,6 +117,13 @@ public class UiQualityAuditTest {
             assertTouchTargetsAndBounds(sheetDecor, activity.getResources().getDisplayMetrics().density);
             capture(sheetDecor, "store-sheet-light.png");
             sheet.dismiss();
+            shadowOf(Looper.getMainLooper()).idle();
+
+            click(content, "安装器");
+            Dialog installer = ShadowDialog.getLatestDialog();
+            assertTrue(installer.isShowing());
+            assertNotNull(find(installer.getWindow().getDecorView(), "安装器设置"));
+            installer.dismiss();
             shadowOf(Looper.getMainLooper()).idle();
 
             click(content, "权限设置");
@@ -156,7 +165,36 @@ public class UiQualityAuditTest {
             MainActivity activity = controller.get();
             View content = layoutAt(activity, 320, 568);
             assertTouchTargetsAndBounds(content, activity.getResources().getDisplayMetrics().density);
+            assertUpdateChoices(content);
             capture(content, "updates-compact.png");
+
+            click(content, "设置");
+            Dialog settings = ShadowDialog.getLatestDialog();
+            View decor = settings.getWindow().getDecorView();
+            float density = activity.getResources().getDisplayMetrics().density;
+            layoutView(decor, content.getWidth(), Math.round(300 * density));
+            assertTouchTargetsAndBounds(decor, density);
+            capture(decor, "settings-compact.png");
+            EditText search = (EditText) find(decor, "搜索设置");
+            assertSame(find(decor, "设置").getParent(), search.getParent().getParent());
+            View results = find(decor, "应用语言");
+            while (!(results instanceof ScrollView)) results = (View) results.getParent();
+            int[] before = new int[2];
+            search.getLocationInWindow(before);
+            results.scrollTo(0, Math.round(40 * density));
+            assertTrue(results.getScrollY() > 0);
+            int[] after = new int[2];
+            search.getLocationInWindow(after);
+            assertArrayEquals(before, after);
+            search.setText("语言");
+            layoutView(decor, content.getWidth(), Math.round(300 * density));
+            assertEquals(0, results.getScrollY());
+            search.getLocationInWindow(after);
+            assertArrayEquals(before, after);
+            assertTouchTargetsAndBounds(decor, density);
+            click(decor, "清空搜索");
+            click(decor, "关闭");
+            assertFalse(settings.isShowing());
 
             click(content, "权限设置");
             View access = layoutAt(activity, 320, 568);
@@ -188,6 +226,16 @@ public class UiQualityAuditTest {
         }
     }
 
+    static void auditTab(MainActivity activity, int widthDp, int heightDp, String focus, String screenshot) throws Exception {
+        View content = layoutAt(activity, widthDp, heightDp);
+        assertTouchTargetsAndBounds(content, activity.getResources().getDisplayMetrics().density);
+        View label = find(content, focus);
+        assertNotNull(focus, label);
+        View row = (View) label.getParent().getParent();
+        row.requestRectangleOnScreen(new android.graphics.Rect(0, 0, row.getWidth(), row.getHeight()), true);
+        capture(content, screenshot);
+    }
+
     private static View layoutAt(MainActivity activity, int widthDp, int heightDp) {
         float density = activity.getResources().getDisplayMetrics().density;
         View content = activity.findViewById(android.R.id.content);
@@ -212,6 +260,23 @@ public class UiQualityAuditTest {
 
     private static void inspect(View view, int rootWidth, int minTouchPx, List<String> violations) {
         if (view.getVisibility() != View.VISIBLE) return;
+        if (view instanceof Switch && view.getParent() instanceof ViewGroup row
+                && row.getChildAt(0) instanceof ViewGroup labels) {
+            if (labels.getRight() > view.getLeft()) violations.add("Switch overlaps text: " + describe(row));
+            for (int i = 0; i < labels.getChildCount(); i++) {
+                if (!(labels.getChildAt(i) instanceof TextView label)) continue;
+                android.text.Layout layout = label.getLayout();
+                if (layout == null || layout.getHeight() > label.getHeight()) {
+                    violations.add("Clipped switch label: " + describe(label));
+                    continue;
+                }
+                for (int line = 0; line < layout.getLineCount(); line++) {
+                    if (layout.getEllipsisCount(line) > 0 || layout.getLineMax(line) > layout.getWidth() + 1) {
+                        violations.add("Truncated switch label: " + describe(label));
+                    }
+                }
+            }
+        }
         if (view instanceof Button || view instanceof ImageButton || view instanceof Switch
                 || view instanceof RadioButton || view instanceof CheckBox) {
             if (view.getHeight() < minTouchPx || view.getWidth() < minTouchPx) {
@@ -253,12 +318,27 @@ public class UiQualityAuditTest {
         }
     }
 
-    private static void click(View parent, String label) {
+    private static void assertUpdateChoices(View content) {
+        View source = clickable(content, "更新源");
+        View installer = clickable(content, "安装器");
+        assertSame(source.getParent(), installer.getParent());
+        assertEquals(source.getTop(), installer.getTop());
+        assertTrue(source.getRight() < installer.getLeft());
+        assertTrue(Math.abs(source.getWidth() - installer.getWidth()) <= 1);
+        assertTrue(source.getHeight() >= Math.round(48 * content.getResources().getDisplayMetrics().density));
+        assertEquals(source.getHeight(), installer.getHeight());
+    }
+
+    private static View clickable(View parent, String label) {
         View target = find(parent, label);
         assertNotNull(label, target);
         while (!target.isClickable()) target = (View) target.getParent();
         assertTrue(target.isEnabled());
-        target.performClick();
+        return target;
+    }
+
+    private static void click(View parent, String label) {
+        clickable(parent, label).performClick();
         shadowOf(Looper.getMainLooper()).idle();
     }
 

@@ -15,8 +15,8 @@ final class Watch7Background {
         if (!KeepAliveEngine.isXiaomiOrHyperOs(apps.context)) return "仅支持小米 HyperOS / MIUI。";
         var info = apps.installed(PLUGIN);
         if (info == null || info.applicationInfo == null || !info.applicationInfo.enabled
-                || !WatchSyncFacade.isPackageTrusted(apps.context, PLUGIN)) return "未确认已启用的三星官方 Watch7 插件，已跳过。";
-        return repair(HyperOsRootKeepAlive.SU_RUNNER, apps.prefs, KeepAliveEngine.currentUserId(),
+                || !WatchSyncFacade.isPackageTrusted(apps.context, PLUGIN)) return "未确认已启用的三星官方手表插件，已跳过。";
+        return apps.title(PLUGIN) + "\n" + repair(HyperOsRootKeepAlive.SU_RUNNER, apps.prefs, KeepAliveEngine.currentUserId(),
                 WatchSyncFacade.isPowerKeeperTrusted(apps.context), Thread::sleep);
     }
 
@@ -71,6 +71,6 @@ final class Watch7Background {
         String advice = Boolean.TRUE.equals(last.lock) && last.unrestricted()
                 ? "已通过延时复查。可在插件重启后再次复查后台权限。"
                 : "请在插件的「权限管理」和「省电策略」中检查未生效的项目，再复查后台权限。";
-        return "Watch7 Plugin\n锁屏显示：" + lock + "\n省电策略：" + policy + "\n\n" + advice;
+        return "锁屏显示：" + lock + "\n省电策略：" + policy + "\n\n" + advice;
     }
 }

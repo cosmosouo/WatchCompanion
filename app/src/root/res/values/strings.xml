@@ -2,7 +2,7 @@
     <string name="module_description">WatchCompanion Root: Galaxy Watch system integration, regional pairing fixes, background services and health sync on non-Samsung phones</string>
     <string name="wake_up_default">Wake-up alarm</string>
     <string name="watch_dnd_rule">Galaxy Watch DND</string>
-    <string name="xiaomi_badge_connected">Galaxy Watch · Connected via Galaxy Wearable</string>
-    <string name="xiaomi_badge_disconnected">Galaxy Watch · Galaxy Wearable disconnected</string>
+    <string name="xiaomi_badge_connected">Galaxy Watch · Connected</string>
+    <string name="xiaomi_badge_disconnected">Galaxy Watch · Disconnected</string>
     <string name="xiaomi_badge_unavailable">Galaxy Watch · Connection unknown</string>
 </resources>

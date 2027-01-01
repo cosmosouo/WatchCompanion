@@ -42,6 +42,7 @@ final class XiaomiHealthData {
     private Object lastDatabase;
     private String lastOwner;
     private static final long IDLE_MS = 20_000;
+    private static final long DISABLED_MS = 120_000;
     private static final int PAGES_PER_BATCH = 32;
     private record SampleKey(Metric metric, long time) { }
 
@@ -70,8 +71,8 @@ final class XiaomiHealthData {
         HealthSession.watchXiaomiAccount(module, context, loader);
         var adapter = new XiaomiHealthData(context, options, loader, new NativeRecords(loader),
             new HealthSession.Xiaomi(loader));
-        var drain = new ObservedRefresh(adapter.worker, context.getContentResolver(),
-                SyncProvider.HEALTH_TARGET_EVENT, adapter::refresh);
+        var events = ObservedRefresh.observe(context.getContentResolver(), SyncProvider.HEALTH_TARGET_EVENT);
+        var drain = new ObservedRefresh(adapter.worker, events, adapter::refresh, adapter::active);
         module.keepPreferenceListener(options, (settings, key) -> {
             if (key == null || Config.XIAOMI_HEALTH_DATA.equals(key)) drain.request();
         });
@@ -85,7 +86,7 @@ final class XiaomiHealthData {
     private long refresh() {
         if (!active()) {
             scopeWriteCache(null, null);
-            return IDLE_MS;
+            return DISABLED_MS;
         }
         boolean changedAny = false;
         try {
@@ -107,8 +108,8 @@ final class XiaomiHealthData {
                 var chunks = source.getParcelableArrayList("page", Bundle.class);
                 if (chunks == null || chunks.isEmpty()) return ObservedRefresh.RETRY_MS;
                 var receipt = new Bundle(session);
-                receipt.putLong("generation", source.getLong("generation"));
-                receipt.putInt("cursor", source.getInt("cursor"));
+                receipt.putLong("generation", source.getLong("generation", -1));
+                receipt.putInt("cursor", source.getInt("cursor", -1));
                 receipt.putInt("attempt", source.getInt("attempt", -1));
                 var valid = SyncProvider.call(context, "health_validate", null, receipt);
                 if (!active() || valid == null || !valid.getBoolean("valid")) return ObservedRefresh.RETRY_MS;

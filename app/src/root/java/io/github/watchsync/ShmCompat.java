@@ -151,14 +151,14 @@ final class ShmCompat {
     private static boolean spoofVendorEnabled(SharedPreferences prefs) {
         return shouldSpoofPluginVendor(
             Config.enabled(prefs, Config.HEALTH, false),
-            Config.SyncCategory.CAMERA.enabled(prefs),
-            Config.enabled(prefs, Config.SMS, false),
+            Config.enabled(prefs, Config.CAMERA_CONTROL, false),
+            Config.SyncCategory.MESSAGES.enabled(prefs),
             isNonSamsungHost(Build.MANUFACTURER));
     }
 
     private static boolean spoofSmsEnabled(SharedPreferences prefs) {
         return shouldSpoofDefaultSmsCapability(
-            Config.enabled(prefs, Config.SMS, false),
+            Config.SyncCategory.MESSAGES.enabled(prefs),
             isNonSamsungHost(Build.MANUFACTURER));
     }
 

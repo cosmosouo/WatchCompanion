@@ -281,13 +281,102 @@ public class TroveFeaturesTest {
         assertTrue(page.getMessage().contains("网页"));
         assertEquals(4L, transfers.paused().done);
         RangeHttp.returnWebPage = false;
-        try {
-            transfers.resume(paused, monitor, (done, total) -> {});
-        } catch (IOException expectedInvalidApk) {
-            // Dummy text bytes fail PackageArchiveInfo parsing after full Range download + SHA-256 verification!
-            assertTrue(expectedInvalidApk.getMessage().contains("无法识别签名完整的安装包"));
-        }
+        IOException invalid = assertThrows(IOException.class,
+                () -> transfers.resume(paused, monitor, (done, total) -> {}));
+        assertTrue(invalid.getMessage().contains("无法识别签名完整的安装包"));
         assertEquals(4L, RangeHttp.lastRangeStart);
+        assertEquals(4L, new Transfers(apps).paused().done);
+        assertNull(transfers.pending());
+    }
+
+    @Test public void badRangeBytesAreRetriedFromTheLastCheckpoint() throws Exception {
+        Apps apps = new Apps(RuntimeEnvironment.getApplication());
+        NetworkMonitor monitor = new NetworkMonitor(apps.context);
+        monitor.setOnlyUnmeteredEnabled(true);
+        Transfers transfers = new Transfers(apps);
+        Transfers.Progress ignore = (done, total) -> {};
+        RangeHttp.payload = new byte[]{1, 2, 3, 4, 5, 6, 7, 8};
+        String hash = Catalog.hex(MessageDigest.getInstance("SHA-256").digest(RangeHttp.payload));
+        Catalog.Release release = new Catalog.Release("2.0", "https://cdn.example.org/app.apk", hash, 8, 200);
+        RangeHttp.flipMeteredAfterFirstRead = true;
+        Transfers.PausedDownload paused = assertThrows(Transfers.PausedOnMeteredException.class,
+                () -> transfers.download(Catalog.OS, release, "test", monitor, ignore)).paused;
+        RangeHttp.flipMeteredAfterFirstRead = false;
+        NetworkMonitor.testMeteredOverride = false;
+        RangeHttp.payload[7] = 0;
+        IOException invalid = assertThrows(IOException.class, () -> transfers.resume(paused, monitor, ignore));
+        assertTrue(invalid.getMessage().contains("摘要不匹配"));
+        File part = new File(ApkProvider.directory(apps.context), paused.fileName);
+        assertArrayEquals(new byte[]{1, 2, 3, 4}, Files.readAllBytes(part.toPath()));
+        RangeHttp.payload[7] = 8;
+        RangeHttp.lastRangeStart = -1;
+        assertThrows(IOException.class, () -> transfers.resume(transfers.paused(), monitor, ignore));
+        assertEquals(4, RangeHttp.lastRangeStart);
+    }
+
+    @Test public void pausedLastRangeCanRollBackAfterReopeningTheApp() throws Exception {
+        Apps apps = new Apps(RuntimeEnvironment.getApplication());
+        NetworkMonitor monitor = new NetworkMonitor(apps.context);
+        monitor.setOnlyUnmeteredEnabled(true);
+        Transfers transfers = new Transfers(apps);
+        Transfers.Progress ignore = (done, total) -> {};
+        RangeHttp.payload = new byte[]{1, 2, 3, 4, 5, 6, 7, 8};
+        String hash = Catalog.hex(MessageDigest.getInstance("SHA-256").digest(RangeHttp.payload));
+        Catalog.Release release = new Catalog.Release("2.0", "https://cdn.example.org/app.apk", hash, 8, 200);
+        RangeHttp.flipMeteredAfterFirstRead = true;
+        Transfers.PausedDownload first = assertThrows(Transfers.PausedOnMeteredException.class,
+                () -> transfers.download(Catalog.OS, release, "test", monitor, ignore)).paused;
+        assertEquals(4, first.done);
+        NetworkMonitor.testMeteredOverride = false;
+        RangeHttp.payload[7] = 0;
+        Transfers.PausedDownload complete = assertThrows(Transfers.PausedOnMeteredException.class,
+                () -> transfers.resume(first, monitor, ignore)).paused;
+        assertEquals(8, complete.done);
+
+        RangeHttp.flipMeteredAfterFirstRead = false;
+        NetworkMonitor.testMeteredOverride = false;
+        RangeHttp.lastRangeStart = -1;
+        Transfers reopened = new Transfers(new Apps(apps.context));
+        IOException invalid = assertThrows(IOException.class, () -> reopened.resume(reopened.paused(), monitor, ignore));
+        assertTrue(invalid.getMessage().contains("摘要不匹配"));
+        assertEquals(-1, RangeHttp.lastRangeStart);
+        assertEquals(4, reopened.paused().done);
+        RangeHttp.payload[7] = 8;
+        IOException apk = assertThrows(IOException.class, () -> reopened.resume(reopened.paused(), monitor, ignore));
+        assertTrue(apk.getMessage().contains("无法识别签名完整的安装包"));
+        assertEquals(4, RangeHttp.lastRangeStart);
+        assertNull(reopened.pending());
+    }
+
+    @Test public void failedNewDownloadAndStaleActionsCannotRemoveAnotherCheckpoint() throws Exception {
+        Apps apps = new Apps(RuntimeEnvironment.getApplication());
+        NetworkMonitor monitor = new NetworkMonitor(apps.context);
+        monitor.setOnlyUnmeteredEnabled(true);
+        Transfers transfers = new Transfers(apps);
+        Transfers.Progress ignore = (done, total) -> {};
+        RangeHttp.payload = new byte[8];
+        Catalog.Release release = new Catalog.Release("2.0", "https://cdn.example.org/app.apk", "", 8, 200);
+        RangeHttp.flipMeteredAfterFirstRead = true;
+        Transfers.PausedDownload first = assertThrows(Transfers.PausedOnMeteredException.class,
+                () -> transfers.download(Catalog.OS, release, "test", monitor, ignore)).paused;
+        launch();
+        click(root(), "清除续传");
+        NetworkMonitor.testMeteredOverride = false;
+        Transfers.PausedDownload next = assertThrows(Transfers.PausedOnMeteredException.class,
+                () -> transfers.download(Catalog.HEALTH, release, "test", monitor, ignore)).paused;
+        click(dialog(), "确认清除");
+        assertNotNull(transfers.paused());
+        assertEquals(next.fileName, transfers.paused().fileName);
+        RangeHttp.flipMeteredAfterFirstRead = false;
+        NetworkMonitor.testMeteredOverride = false;
+        assertThrows(IOException.class, () -> transfers.resume(first, monitor, ignore));
+        assertThrows(IOException.class, () -> transfers.download(Catalog.HEALTH, release, "test", monitor, ignore));
+        assertEquals(next.fileName, transfers.paused().fileName);
+        assertEquals(4, transfers.paused().done);
+        click(root(), "清除续传");
+        click(dialog(), "确认清除");
+        assertNull(transfers.paused());
+        assertEquals(0, ApkProvider.directory(apps.context).listFiles().length);
     }
 
     @Test public void ignoredRangePreservesCheckpointUntilReplacementIsVerified() throws Exception {
@@ -340,7 +429,7 @@ public class TroveFeaturesTest {
         assertArrayEquals(new File[]{part}, directory.listFiles());
         assertArrayEquals(Arrays.copyOf(original, 4), Files.readAllBytes(part.toPath()));
         assertNull(transfers.pending());
-        transfers.discardPaused();
+        transfers.discardPaused(paused);
         assertFalse(part.exists());
         assertNull(transfers.paused());
     }
@@ -381,7 +470,7 @@ public class TroveFeaturesTest {
         assertEquals(8, second.paused.done);
         assertEquals(8, new Transfers(apps).paused().done);
         assertNull(transfers.pending());
-        transfers.discardPaused();
+        transfers.discardPaused(second.paused);
     }
 
     @Test public void cancellationDuringBlockedReadWinsOverMeteredPause() throws Exception {
@@ -454,7 +543,7 @@ public class TroveFeaturesTest {
                 () -> transfers.resume(pause.paused, monitor, (done, total) -> {}));
         assertTrue(failure.getMessage().contains("摘要不匹配"));
         assertEquals(-1L, RangeHttp.lastRangeStart);
-        transfers.discardPaused();
+        transfers.discardPaused(pause.paused);
     }
 
     @Test
@@ -607,8 +696,9 @@ public class TroveFeaturesTest {
         assertNotNull(find(settingsView, "流量下载提醒"));
         assertNotNull(find(settingsView, "仅非计费网络下载"));
         assertNotNull(find(settingsView, "应用语言"));
-        assertNotNull(find(settingsView, "更新源"));
-        assertNotNull(find(settingsView, "安装器设置"));
+        assertNull(find(settingsView, "下载与安装"));
+        assertNull(find(settingsView, "更新源"));
+        assertNull(find(settingsView, "安装器设置"));
         assertNull(find(settingsView, "主题自定义"));
         assertNull(find(settingsView, "首次配对手表"));
 
@@ -625,12 +715,16 @@ public class TroveFeaturesTest {
         shadowOf(Looper.getMainLooper()).idle();
         assertNotNull(findContains(settingsView, "未找到匹配的设置项"));
 
+        click(settingsView, "清空搜索");
+        assertEquals("", search.getText().toString());
+        assertNotNull(find(settingsView, "应用语言"));
+
         search.setText("语言");
         shadowOf(Looper.getMainLooper()).idle();
         click(settingsView, "应用语言");
         click(dialog(), "English");
         assertEquals(I18n.Language.EN, I18n.saved(activity));
-        assertNotNull(find(root(), "Updates"));
+        assertNotNull(find(root(), BuildConfig.IS_ROOT_EDITION ? "Install Apps" : "Updates"));
         assertNotNull(find(root(), BuildConfig.IS_ROOT_EDITION ? "Watch Companion Root" : "Watch Companion"));
 
         // Verify zh-TW and zh-HK dictionary differentiation

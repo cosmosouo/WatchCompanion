@@ -8,6 +8,7 @@ final class DndRecovery {
     static final long REQUEST_MS = 15_000;
     static final long RESPONSE_MS = 12_000;
     static final long AUTO_INTERVAL_MS = 10 * 60_000L;
+    static final long FAST_INTERVAL_MS = 2 * 60_000L;
     private static final long CLOCK_SKEW_MS = 2_000;
     static final int MIN_BATTERY = 20;
 
@@ -20,7 +21,8 @@ final class DndRecovery {
     private Query pending;
     private long dispatchedAt = -1;
     private boolean submitted;
-    private long nextAuto;
+    private long lastActivity = -1;
+    private long interval = AUTO_INTERVAL_MS;
     private long nextManual;
 
     static String target(Object nodes, Function<Object, String> nodeId) {
@@ -34,11 +36,17 @@ final class DndRecovery {
     }
 
     synchronized void postpone(long now) {
-        nextAuto = now + AUTO_INTERVAL_MS;
+        lastActivity = now;
+    }
+
+    synchronized void setFast(boolean fast) {
+        interval = fast ? FAST_INTERVAL_MS : AUTO_INTERVAL_MS;
     }
 
     synchronized boolean ready(boolean automatic, long now) {
-        return pending == null && now >= (automatic ? nextAuto : nextManual);
+        if (pending != null) return false;
+        if (!automatic) return now >= nextManual;
+        return lastActivity < 0 || now - lastActivity >= interval;
     }
 
     synchronized Query begin(String node, boolean automatic, long now) {

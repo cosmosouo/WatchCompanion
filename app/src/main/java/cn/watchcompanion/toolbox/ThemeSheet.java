@@ -88,7 +88,7 @@ final class ThemeSheet {
         sheet.body.addView(amoledCard, CompanionUi.MATCH, CompanionUi.WRAP);
         LinearLayout amoledRow = u.controls.switchRow(
                 u.tr("AMOLED 纯黑"),
-                u.tr("深色模式下将画布背景切换为 #000000 纯黑，减少 OLED 功耗。"),
+                u.tr("深色模式下使用纯黑背景，OLED 屏幕更省电"),
                 config.amoledDark,
                 (v, enabled) -> {
                     config.withAmoledDark(enabled).save(u.activity);
@@ -209,7 +209,7 @@ final class ThemeSheet {
             }
             if (!config.paletteStyle.supportsSpec2025) {
                 u.gap(sheet.body, DesignTokens.SPACE_2);
-                sheet.body.addView(u.type("当前调色盘风格在 2021 与 2025 规范下输出一致；色调点、中性、鲜明与表现力支持 2025 规范差异。", 12, u.muted, 400));
+                sheet.body.addView(u.type(u.tr("当前配色在两种规范下效果相同。切换到色调点、中性、鲜明或表现力可查看差异"), 12, u.muted, 400));
             }
         }
     }

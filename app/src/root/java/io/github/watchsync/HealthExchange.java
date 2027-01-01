@@ -277,7 +277,7 @@ final class HealthExchange {
         discardExpired(SystemClock.elapsedRealtime());
         signalSource();
         int cursor = delivery.cursor();
-        if (rows.isEmpty() || !validate(generation, cursor, identity)) return Bundle.EMPTY;
+        if (!canDeliver(identity)) return Bundle.EMPTY;
         int end = pageEnd();
         var page = new ArrayList<Bundle>();
         for (Row row : rows.subList(cursor, end)) page.add(encode(row));
@@ -289,15 +289,21 @@ final class HealthExchange {
         return result;
     }
 
-    synchronized boolean validate(long target, int position, String identity) {
+    private boolean canDeliver(String identity) {
         long now = SystemClock.elapsedRealtime();
-        return !rows.isEmpty() && generation == target && delivery.cursor() == position
-            && now < validUntil && enabledMask != 0 && session.matches(false, identity, now);
+        return !rows.isEmpty() && now < validUntil && enabledMask != 0 && session.matches(false, identity, now);
+    }
+
+    synchronized boolean validate(Bundle page) {
+        // A failed batch can be split and reissued at the same cursor.
+        return page != null && page.getLong("generation", -1) == generation
+            && page.getInt("cursor", -1) == delivery.cursor()
+            && page.getInt("attempt", -1) == delivery.attempt()
+            && canDeliver(page.getString("session"));
     }
 
     synchronized void acknowledge(Bundle page) {
-        if (page == null || page.getInt("attempt", -1) != delivery.attempt()
-                || !validate(page.getLong("generation"), page.getInt("cursor"), page.getString("session"))) return;
+        if (!validate(page)) return;
         boolean success = page.getBoolean("success");
         int metric = rows.get(delivery.cursor()).metric().ordinal();
         int previousWritten = delivery.written();

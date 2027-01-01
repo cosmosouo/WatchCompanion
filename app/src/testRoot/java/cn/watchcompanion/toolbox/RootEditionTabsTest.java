@@ -1,6 +1,7 @@
 package cn.watchcompanion.toolbox;
 
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
@@ -16,6 +17,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
@@ -36,6 +38,15 @@ public class RootEditionTabsTest {
 
     @Implements(value = WatchSyncFacade.class, isInAndroidSdk = false)
     public static class CameraTrust {
+        @Implementation protected static boolean isCategoryEnabled(String key) {
+            return WatchSyncFacade.CAT_SYSTEM_APPS.equals(key);
+        }
+        @Implementation protected static boolean isFeatureEnabled(String key, boolean fallback) {
+            return WatchSyncFacade.KEY_CAMERA_CONTROL.equals(key) || fallback;
+        }
+        @Implementation protected static boolean getRemoteBool(String key, boolean fallback) {
+            return WatchSyncFacade.KEY_CAMERA_CONTROL.equals(key) || fallback;
+        }
         @Implementation protected static boolean isTrustedCamera(PackageInfo info) {
             return "com.android.camera".equals(info.packageName);
         }
@@ -60,7 +71,7 @@ public class RootEditionTabsTest {
         assertEquals(CameraBluetoothAccess.UNDECLARED, CameraBluetoothAccess.inspect(activity.apps()));
         camera.requestedPermissions = new String[]{PermissionRules.CONNECT};
         shadowOf(manager).installPackage(camera);
-        activity.switchToTab(1);
+        activity.switchToTab(2);
         shadowOf(Looper.getMainLooper()).idle();
         View decor = activity.getWindow().getDecorView();
         String repair = "一键修复小米相机蓝牙权限";
@@ -77,7 +88,16 @@ public class RootEditionTabsTest {
         findClickableContainingText(decor, "如何开启 / 恢复手表「相机控制器」").performClick();
         shadowOf(Looper.getMainLooper()).idle();
         var guide = ShadowDialog.getLatestDialog();
-        assertTrue(collectText(guide.getWindow().getDecorView()).contains(repair));
+        String guideTexts = collectText(guide.getWindow().getDecorView());
+        assertTrue(guideTexts.contains(repair));
+        assertTrue(guideTexts.contains("需重置手表后重新配对才能恢复"));
+        assertTrue(guideTexts.contains("1. 重置前确认模块已启用并按需备份"));
+        assertTrue(guideTexts.contains("系统联动 → 系统应用联动"));
+        assertTrue(guideTexts.contains("2. 重置手表并使用当前手机重新配对"));
+        assertTrue(guideTexts.contains("3. 在手表上取景和拍照"));
+        assertTrue(guideTexts.contains("打开 Galaxy Wearable"));
+        assertTrue(guideTexts.contains("小米相机权限"));
+        assertTrue(guideTexts.contains("Galaxy Watch 插件权限"));
         guide.dismiss();
         controller.pause();
         camera.requestedPermissionsFlags[0] = PackageInfo.REQUESTED_PERMISSION_GRANTED;
@@ -95,16 +115,25 @@ public class RootEditionTabsTest {
         MainActivity activity = controller.get();
         var state = activity.getSharedPreferences("bridge_state", 0);
         state.edit().putString("status_connection", "connected").remove("status_time_connection").commit();
-        activity.switchToTab(2);
+        activity.switchToTab(3);
         shadowOf(Looper.getMainLooper()).idle();
         View decor = activity.getWindow().getDecorView();
         assertTrue(collectText(decor).contains("等待手表连接状态回报"));
         state.edit().putLong("status_time_connection", System.currentTimeMillis() - 99000).commit();
         assertTrue(collectText(decor).contains("手表已通过 Galaxy Wearable 连接"));
+        android.provider.Settings.Global.putString(activity.getContentResolver(),
+                android.provider.Settings.Global.DEVICE_NAME, "我的手机");
+        state.edit().putString("watch_connection_name", "跑步表").commit();
+        assertTrue(collectText(decor).contains("跑步表已通过 Galaxy Wearable 连接到我的手机"));
+        state.edit().putString("watch_connection_name", "通勤表").commit();
+        assertTrue(collectText(decor).contains("通勤表已通过 Galaxy Wearable 连接到我的手机"));
+        assertFalse(collectText(decor).contains("跑步表"));
         shadowOf(Looper.getMainLooper()).idleFor(2, java.util.concurrent.TimeUnit.SECONDS);
         assertTrue(collectText(decor).contains("等待手表连接状态回报"));
         state.edit().putString("status_connection", "disconnected").putLong("status_time_connection", System.currentTimeMillis()).commit();
         assertTrue(collectText(decor).contains("Galaxy Wearable 当前未连接手表"));
+        assertFalse(collectText(decor).contains("通勤表"));
+        assertEquals("手表", WatchSyncFacade.watchName(activity));
         state.edit().putLong("status_time_connection", System.currentTimeMillis() + 10000).commit();
         assertTrue(collectText(decor).contains("等待手表连接状态回报"));
         controller.pause().stop().destroy();
@@ -112,7 +141,7 @@ public class RootEditionTabsTest {
 
     @Test
     @Config(qualifiers = "w390dp-h844dp-xxhdpi")
-    public void allFourRootTabsRenderCompleteSections() {
+    public void allFourRootTabsRenderCompleteSections() throws Exception {
         assertTrue(EditionCapabilities.isRootEdition());
         assertEquals(4, EditionCapabilities.tabCount());
 
@@ -120,9 +149,18 @@ public class RootEditionTabsTest {
         MainActivity activity = controller.get();
         shadowOf(Looper.getMainLooper()).idle();
 
-        activity.switchToTab(1);
+        View decor = activity.getWindow().getDecorView();
+        ViewGroup dock = (ViewGroup) findClickableContainingText(decor, "系统联动").getParent();
+        assertEquals(4, dock.getChildCount());
+        assertEquals("应用安装", dock.getChildAt(0).getContentDescription());
+        assertEquals("权限设置", dock.getChildAt(1).getContentDescription());
+        assertEquals("系统联动", dock.getChildAt(2).getContentDescription());
+        assertEquals("健康生态", dock.getChildAt(3).getContentDescription());
+        assertTrue(dock.getChildAt(0).isSelected());
+        dock.getChildAt(2).performClick();
         shadowOf(Looper.getMainLooper()).idle();
         String syncTexts = collectText(activity.getWindow().getDecorView());
+        UiQualityAuditTest.auditTab(activity, 390, 844, "系统应用联动", "sync-light.png");
         assertTrue("Sync tab should show LSPosed banner", syncTexts.contains("LSPosed 模块状态"));
         assertTrue("Sync tab should show Clock category", syncTexts.contains("时钟与闹钟"));
         assertTrue("Sync tab should show Modes category", syncTexts.contains("勿扰与模式"));
@@ -132,35 +170,21 @@ public class RootEditionTabsTest {
         assertTrue("Sync tab should show Notes/Todo category", syncTexts.contains("通知与笔记待办"));
         assertTrue("Sync tab should show Messages category", syncTexts.contains("短信通信"));
         assertTrue("Sync tab should show System Apps category", syncTexts.contains("系统应用联动"));
-        assertTrue("Sync tab should show Watch Camera category", syncTexts.contains("手表相机控制"));
-        assertFalse("Missing camera must not offer a Root grant", syncTexts.contains("一键修复小米相机蓝牙权限"));
-        assertTrue("Sync tab should always show Camera Controller recovery guide entry",
-                syncTexts.contains("如何开启 / 恢复手表「相机控制器」"));
+        assertFalse(syncTexts.contains("手表相机控制"));
+        assertFalse(syncTexts.contains("一键修复小米相机蓝牙权限"));
+        assertFalse(syncTexts.contains("如何开启 / 恢复手表「相机控制器」"));
 
-        View guideRow = findClickableContainingText(activity.getWindow().getDecorView(),
-                "如何开启 / 恢复手表「相机控制器」");
-        assertTrue("Camera Controller recovery guide row should be clickable", guideRow != null);
-        guideRow.performClick();
-        shadowOf(Looper.getMainLooper()).idle();
-        android.app.Dialog dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog();
-        assertTrue("Camera Controller recovery guide sheet should open", dialog != null && dialog.isShowing());
-        String guideTexts = collectText(dialog.getWindow().getDecorView());
-        assertTrue("Guide sheet should show reset warning", guideTexts.contains("需重置手表后重新配对才能恢复"));
-        assertTrue("Guide sheet should show step 1", guideTexts.contains("1. 重置前确认模块已启用并按需备份"));
-        assertTrue("Guide sheet should show step 2", guideTexts.contains("2. 重置手表并使用当前手机重新配对"));
-        assertTrue("Guide sheet should show step 3", guideTexts.contains("3. 开启蓝牙预览并开始使用"));
-        assertTrue("Guide sheet should link Galaxy Wearable", guideTexts.contains("打开 Galaxy Wearable"));
-        assertTrue("Guide sheet should link Mi Camera permission", guideTexts.contains("小米相机权限"));
-        assertTrue("Guide sheet should link Watch Plugin permission", guideTexts.contains("Galaxy Watch 插件权限"));
-        dialog.dismiss();
-        shadowOf(Looper.getMainLooper()).idle();
-
-        activity.switchToTab(2);
+        dock.getChildAt(3).performClick();
         shadowOf(Looper.getMainLooper()).idle();
         String healthTexts = collectText(activity.getWindow().getDecorView());
+        UiQualityAuditTest.auditTab(activity, 390, 844, "三星健康服务兼容补丁", "health-light.png");
         assertTrue("Health tab should show Xiaomi Health fusion", healthTexts.contains("小米运动健康融合"));
         assertTrue("Health tab should show Samsung Health tweaks", healthTexts.contains("三星健康深度增强与 SHM"));
         assertTrue("Health tab should show SHM compat", healthTexts.contains("Samsung Health Monitor 兼容"));
+        assertTrue(healthTexts.contains("请在「应用安装」下载官方版三星健康"));
+        assertTrue(healthTexts.contains("仅用星表互联同步可关闭"));
+        assertTrue(healthTexts.contains("AI 识餐不可用或三星账号未识别"));
+        assertTrue(healthTexts.contains("请在「应用安装」下载官方版健康服务"));
 
         for (String text : List.of(syncTexts, healthTexts)) {
             assertFalse(text.contains("延长解锁"));
@@ -168,7 +192,7 @@ public class RootEditionTabsTest {
             assertFalse(text.contains("手表状态诊断"));
         }
 
-        activity.switchToTab(3);
+        dock.getChildAt(1).performClick();
         shadowOf(Looper.getMainLooper()).idle();
         String accessTexts = collectText(activity.getWindow().getDecorView());
         assertTrue("Access tab should show Root pairing setup", accessTexts.contains("Root 一键配对准备"));
@@ -177,6 +201,76 @@ public class RootEditionTabsTest {
         assertTrue("Access tab should keep manual fallback link", accessTexts.contains("打开系统通知使用权页面"));
 
         controller.pause().stop().destroy();
+    }
+
+    @Implements(value = WatchSyncFacade.class, isInAndroidSdk = false)
+    public static class SyncOptions {
+        @Implementation protected static boolean isModuleActive() { return true; }
+        @Implementation protected static boolean isCategoryEnabled(String key) {
+            return true;
+        }
+        @Implementation protected static boolean isClockReady(Context context) { return true; }
+        @Implementation protected static boolean isFeatureEnabled(String key, boolean fallback) {
+            return WatchSyncFacade.KEY_WORLD.equals(key) || fallback;
+        }
+        @Implementation protected static boolean isXiaomiHealthReady(Context context) { return true; }
+        @Implementation protected static boolean isSamsungHealthReady(Context context) { return true; }
+        @Implementation protected static boolean isHealthServiceReady(Context context) { return true; }
+        @Implementation protected static boolean getRemoteBool(String key, boolean fallback) {
+            return WatchSyncFacade.KEY_SCALE_EXPORT.equals(key) || fallback;
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xxhdpi",
+            instrumentedPackages = {"cn.watchcompanion.toolbox", "io.github.watchsync"}, shadows = SyncOptions.class)
+    public void mergedSwitchesAndExperimentalClockAppearOnTheirRespectiveTabs() throws Exception {
+        RuntimeEnvironment.setFontScale(1.3f);
+        var saved = new android.os.Bundle();
+        saved.putInt("activeTab", 1); // System sync in the previous Root tab order.
+        var controller = Robolectric.buildActivity(MainActivity.class).setup(saved);
+        try {
+            MainActivity activity = controller.get();
+            View decor = activity.getWindow().getDecorView();
+            String sync = collectText(decor);
+            UiQualityAuditTest.auditTab(activity, 320, 568, "世界时钟同步功能（实验性）", "sync-compact.png");
+            assertTrue(sync.contains("闹钟同步与控制"));
+            assertFalse(sync.contains("闹钟响铃远程控制"));
+            assertFalse(sync.contains("起床闹钟同步"));
+            assertTrue(sync.contains("计时器响铃控制"));
+            assertTrue(sync.contains("就寝时间表同步"));
+            assertTrue(sync.contains("单向同步到手表"));
+            assertTrue(sync.contains("世界时钟同步功能（实验性）"));
+            assertFalse(sync.contains("核对城市与手表添加方法"));
+            assertTrue(sync.contains("打开手表插件权限设置"));
+            assertTrue(sync.contains("同步待办需在 LSPosed 勾选小米笔记"));
+            assertTrue(sync.contains("收发短信需将小米短信设为默认应用"));
+            assertTrue(sync.indexOf("手表相机控制") > sync.indexOf("手表端控制小米耳机 Buds"));
+            assertTrue(sync.contains("空气质量和预报\n请在 LSPosed 勾选小米天气"));
+            assertTrue(sync.contains("实时取景、拍照或使用倒计时"));
+            for (String removed : List.of("系统日历日程同步", "允许手表编辑回写日程", "小米日历排班同步",
+                    "排班提醒同步", "日历通知镜像增强", "小米笔记通知镜像", "小米笔记待办同步", "手表勾选待办回写",
+                    "手表原生短信收发桥接", "短信通知镜像增强", "蓝牙实时取景预览", "手表远程拉起小米相机",
+                    "手表远程快门与倒计时", "相机协议诊断探测")) {
+                assertFalse(removed, sync.contains(removed));
+            }
+            activity.switchToTab(3);
+            String health = collectText(decor);
+            UiQualityAuditTest.auditTab(activity, 320, 568, "三星健康服务兼容补丁", "health-compact.png");
+            assertTrue(health.contains("小米体重秤 / 体脂秤 → 三星健康"));
+            assertFalse(health.contains("S200"));
+            assertTrue(health.contains("体脂率、脂肪量和骨骼肌量"));
+            assertFalse(health.contains("附带导出体脂成分数据"));
+            assertTrue(health.contains("放宽第三方应用读写三星健康数据的限制"));
+            assertTrue(health.contains("AI 识餐不可用或三星账号未识别"));
+            assertFalse(health.contains("下载官方版健康服务"));
+            var current = new android.os.Bundle();
+            controller.saveInstanceState(current);
+            assertEquals("health", current.getString("activeTabKey"));
+        } finally {
+            controller.pause().stop().destroy();
+            RuntimeEnvironment.setFontScale(1.0f);
+        }
     }
 
     @Test

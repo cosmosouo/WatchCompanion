@@ -6,9 +6,12 @@ import android.net.Uri;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import org.json.JSONArray;
 
 final class WorldClockBridge {
@@ -17,17 +20,49 @@ final class WorldClockBridge {
 
     static boolean isReady() { return !CITY_IDS.isEmpty(); }
 
+    interface Sender {
+        void send(String raw) throws Exception;
+    }
+
+    static final class Delivery {
+        private String cities;
+        private final Set<String> submittedPeers = new HashSet<>();
+
+        boolean submittedTo(Set<String> connected) {
+            return connected != null && !connected.isEmpty() && submittedPeers.containsAll(connected);
+        }
+
+        boolean publish(String raw, Set<String> connected, Sender sender) throws Exception {
+            // The provider clears the submission status on a list change, even while offline.
+            if (!Objects.equals(raw, cities)) {
+                cities = raw;
+                submittedPeers.clear();
+            }
+            if (raw == null || "[]".equals(raw) || connected == null || connected.isEmpty()
+                    || submittedPeers.containsAll(connected)) return false;
+            sender.send(raw);
+            submittedPeers.addAll(connected);
+            return true;
+        }
+    }
+
     static JSONArray snapshot(ContentResolver resolver) {
         if (!isReady()) throw new IllegalStateException("Missing world clock city map");
-        JSONArray ids = new JSONArray();
         try (Cursor cursor = resolver.query(CITIES, new String[]{"cityid_new"}, null, null, "_id ASC")) {
             if (cursor == null) throw new IllegalStateException("No world clock cursor");
-            while (cursor.moveToNext()) {
-                Integer id = CITY_IDS.get(cursor.getString(0));
-                if (id != null) ids.put(id);
-            }
+            return collect(cursor);
         }
-        return ids;
+    }
+
+    static JSONArray collect(Cursor cursor) {
+        var mapped = new LinkedHashSet<Integer>();
+        while (cursor.moveToNext()) {
+            String city = cursor.getString(0);
+            if (city == null || city.isBlank()) continue;
+            Integer id = CITY_IDS.get(city);
+            if (id != null) mapped.add(id);
+        }
+        return new JSONArray(mapped);
     }
 
     static String encode(String json, long now) throws Exception {

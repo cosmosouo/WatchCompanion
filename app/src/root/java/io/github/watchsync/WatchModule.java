@@ -234,7 +234,7 @@ public final class WatchModule extends XposedModule {
             if (pkg.equals(processName)) {
                 installFeature("Xiaomi Health open trigger", () -> XiaomiHealthData.installTrigger(this, app, loader));
                 installFeature("Xiaomi Health device list", () -> XiaomiHealthDeviceList.install(this, app, loader, scaleSource));
-                installFeature("Xiaomi Health connection indicator", () -> XiaomiHealthIndicator.install(this, loader, prefs));
+                installFeature("Xiaomi Health connection indicator", () -> XiaomiHealthIndicator.install((Application) app, prefs));
             } else if ((pkg + ":device").equals(processName)) {
                 installFeature("Xiaomi Health record bridge", () -> XiaomiHealthData.install(this, app, loader, prefs));
             }
@@ -344,10 +344,6 @@ public final class WatchModule extends XposedModule {
                 try {
                     if (wear.stockCamera.intercept(chain.getArg(0))) return null;
                 } catch (Exception e) { Log.w(TAG, "Stock camera message could not be read", e); }
-                if (Config.enabled(prefs, Config.CAMERA_PROBE, false) || Config.enabled(prefs, Config.CAMERA_SHUTTER, false)
-                        || Config.enabled(prefs, Config.CAMERA_OPEN, false)) {
-                    safely("observe camera controller", () -> wear.observeCamera(chain.getArg(0)));
-                }
                 return chain.proceed();
             });
         });
@@ -376,7 +372,7 @@ public final class WatchModule extends XposedModule {
             hook(validate).intercept(chain -> {
                 if (wear.stockCamera.wantsWatchAppEnabled()) return Boolean.TRUE;
                 Object result = chain.proceed();
-                if (Boolean.FALSE.equals(result) && Config.enabled(prefs, Config.CAMERA_PROBE, false)) {
+                if (Boolean.FALSE.equals(result) && Config.enabled(prefs, Config.CAMERA_CONTROL, false)) {
                     wear.observeCameraGate();
                 }
                 return result;
@@ -483,7 +479,7 @@ public final class WatchModule extends XposedModule {
                 if (params.length == 0 || params[0] != StatusBarNotification.class) continue;
                 hook(method).intercept(chain -> {
                     StatusBarNotification notification = (StatusBarNotification) chain.getArg(0);
-                    return allowsNotification(app, notification, prefs) ? chain.proceed() : null;
+                    return NotificationPolicy.allows(app, notification, prefs) ? chain.proceed() : null;
                 });
                 postedHooked++;
             }
@@ -545,7 +541,7 @@ public final class WatchModule extends XposedModule {
                 if (!listener.isInstance(chain.getThisObject())
                         || !(result instanceof StatusBarNotification[] current)) return result;
                 return java.util.Arrays.stream(current)
-                    .filter(item -> allowsNotification(app, item, prefs))
+                    .filter(item -> NotificationPolicy.allows(app, item, prefs))
                     .toArray(StatusBarNotification[]::new);
             });
             hooked++;
@@ -566,10 +562,6 @@ public final class WatchModule extends XposedModule {
                 return chain.proceed();
             });
         });
-    }
-
-    private boolean allowsNotification(Context app, StatusBarNotification notification, SharedPreferences prefs) {
-        return NotificationPolicy.allows(notification, prefs);
     }
 
     void keepPreferenceListener(SharedPreferences prefs, SharedPreferences.OnSharedPreferenceChangeListener listener) {

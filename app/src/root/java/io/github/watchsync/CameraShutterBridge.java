@@ -215,8 +215,7 @@ final class CameraShutterBridge {
     }
 
     private void ensureObserverAndStart() {
-        if (!observerRegistered && (Config.enabled(prefs, Config.CAMERA_SHUTTER, false)
-                || Config.enabled(prefs, Config.CAMERA_PREVIEW, false))) {
+        if (!observerRegistered && Config.enabled(prefs, Config.CAMERA_CONTROL, false)) {
             var observer = ClockBridge.observe(() ->
                 WatchModule.safely("process Xiaomi Camera command", () -> {
                     updatePreview();
@@ -225,7 +224,7 @@ final class CameraShutterBridge {
             app.getContentResolver().registerContentObserver(SyncProvider.CAMERA_EVENT, false, observer);
             observerRegistered = true;
         }
-        if (observerRegistered && Config.enabled(prefs, Config.CAMERA_PREVIEW, false)) retryPreview.run();
+        if (observerRegistered && Config.enabled(prefs, Config.CAMERA_CONTROL, false)) retryPreview.run();
         if (observerRegistered) WatchModule.safely("check pending Xiaomi Camera shutter", this::takeShutter);
     }
 
@@ -234,12 +233,12 @@ final class CameraShutterBridge {
         if (command == null || command.getLong("issued") <= 0) return;
         long session = command.getLong("session");
         boolean previewStreaming = session > 0 && previewToken == session && streaming
-            && Config.enabled(prefs, Config.CAMERA_PREVIEW, false);
+            && Config.enabled(prefs, Config.CAMERA_CONTROL, false);
         if (session > 0 && !previewStreaming) {
             reportCapture(session, false);
             return;
         }
-        if (session == 0 && !Config.enabled(prefs, Config.CAMERA_SHUTTER, false)) return;
+        if (session == 0 && !Config.enabled(prefs, Config.CAMERA_CONTROL, false)) return;
         Activity camera = focusedCamera.get();
         long now = SystemClock.elapsedRealtimeNanos();
         if (camera == null || !canUseCameraNow(app) || !camera.hasWindowFocus() || camera.isFinishing() || camera.isDestroyed()
@@ -306,7 +305,7 @@ final class CameraShutterBridge {
     }
 
     private SurfaceView previewSource() throws Exception {
-        if (!Config.enabled(prefs, Config.CAMERA_PREVIEW, false) || !BluetoothCameraPreview.bluetoothAllowed(app)
+        if (!Config.enabled(prefs, Config.CAMERA_CONTROL, false) || !BluetoothCameraPreview.bluetoothAllowed(app)
                 || activePhotoModule(false) == null) return null;
         Activity camera = focusedCamera.get();
         Object found = previewParent == null ? camera.findViewById(android.R.id.content) : previewParent.get(camera);
@@ -363,7 +362,7 @@ final class CameraShutterBridge {
 
     private void updatePreview() throws Exception {
         main.removeCallbacks(retryPreview);
-        if (!Config.enabled(prefs, Config.CAMERA_PREVIEW, false) && watchOpenedSession == 0L) {
+        if (!Config.enabled(prefs, Config.CAMERA_CONTROL, false) && watchOpenedSession == 0L) {
             closePreview();
             return;
         }
@@ -382,7 +381,7 @@ final class CameraShutterBridge {
             previewToken = 0L;
             return;
         }
-        if (!Config.enabled(prefs, Config.CAMERA_PREVIEW, false)
+        if (!Config.enabled(prefs, Config.CAMERA_CONTROL, false)
                 || !BluetoothCameraPreview.bluetoothAllowed(app)) return;
         long age = SystemClock.elapsedRealtime() - request.getLong("received");
         if (age < 0 || age > 20_000) return;

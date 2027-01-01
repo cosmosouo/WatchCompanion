@@ -134,12 +134,10 @@ public class WearBridgePolicyTest {
         assertEquals(1010, WearBridge.alarmJson(fallback, true).getInt("snzDuration"));
     }
 
-    @Test public void ownsRingingAlarmAcceptsWakeAlarmWhenBedtimeSyncIsEnabled() {
-        assertTrue(WearBridge.ownsRingingAlarm(WearBridge.WAKE_ID, false, true));
-        assertFalse(WearBridge.ownsRingingAlarm(WearBridge.WAKE_ID, true, false));
-        assertTrue(WearBridge.ownsRingingAlarm(1_650_000_001, true, false));
-        assertFalse(WearBridge.ownsRingingAlarm(1_650_000_001, false, true));
-        assertFalse(WearBridge.ownsRingingAlarm(42, true, true));
+    @Test public void ownsOnlyWakeAndMappedRegularAlarms() {
+        assertTrue(WearBridge.ownsRingingAlarm(WearBridge.WAKE_ID));
+        assertTrue(WearBridge.ownsRingingAlarm(1_650_000_001));
+        assertFalse(WearBridge.ownsRingingAlarm(42));
     }
 
     static final class ObfuscatedCapabilityJ {
@@ -181,28 +179,35 @@ public class WearBridgePolicyTest {
         long now = 1_700_000_000_000L;
         ClockStops.Delivery active = new ClockStops.Delivery(99L, now - 2_000L, 1_650_000_004, Set.of("node-1"));
         JSONObject withDelivery = WearBridge.buildAlarmAlertCommand(
-            "alarm_dismiss", "Stop alarm", "node-1", active, now, true, false);
+            "alarm_dismiss", "Stop alarm", "node-1", active, now, true);
         assertNotNull(withDelivery);
         assertEquals("alarm_dismiss", withDelivery.getString("op"));
         assertEquals(1_650_000_004, withDelivery.getInt("id"));
         assertEquals(99L, withDelivery.getLong("session"));
 
         JSONObject withoutDelivery = WearBridge.buildAlarmAlertCommand(
-            "alarm_snooze", "Stop alarm", "node-1", null, now, true, false);
+            "alarm_snooze", "Stop alarm", "node-1", null, now, true);
         assertNotNull(withoutDelivery);
         assertEquals("alarm_snooze", withoutDelivery.getString("op"));
         assertEquals(-1, withoutDelivery.getInt("id"));
         assertEquals(0L, withoutDelivery.getLong("session"));
 
         JSONObject withJsonId = WearBridge.buildAlarmAlertCommand(
-            "alarm_dismiss", jsonIdPayload, "node-1", null, now, true, false);
+            "alarm_dismiss", jsonIdPayload, "node-1", null, now, true);
         assertNotNull(withJsonId);
         assertEquals(1_650_000_004, withJsonId.getInt("id"));
         assertEquals(0L, withJsonId.getLong("session"));
 
+        ClockStops.Delivery wake = new ClockStops.Delivery(100L, now - 2_000L, WearBridge.WAKE_ID, Set.of("node-1"));
+        assertEquals(WearBridge.WAKE_ID, WearBridge.buildAlarmAlertCommand(
+            "alarm_snooze", "Stop alarm", "node-1", wake, now, true).getInt("id"));
         assertNull(WearBridge.buildAlarmAlertCommand(
-            "alarm_dismiss", "Stop alarm", "node-1", null, now, false, false));
+            "alarm_snooze", "Stop alarm", "node-1", wake, now, false));
         assertNull(WearBridge.buildAlarmAlertCommand(
-            "alarm_dismiss", "1650000004", "node-1", null, now, false, true));
+            "alarm_dismiss", "Stop alarm", "node-1", null, now, false));
+        assertNull(WearBridge.buildAlarmAlertCommand(
+            "alarm_dismiss", "1650000004", "node-1", null, now, false));
+        assertNull(WearBridge.buildAlarmAlertCommand(
+            "alarm_dismiss", "42", "node-1", null, now, true));
     }
 }

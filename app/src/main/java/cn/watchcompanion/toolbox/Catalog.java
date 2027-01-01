@@ -122,6 +122,12 @@ final class Catalog {
         }
         // A mirror cannot establish a first-install signing identity for a package.
         boolean storeFileFor(String id) { return !listingOnly && Store.PRIMARY.contains(store) && storePackage.equals(id); }
+        Release restoreStorePackage(String recordedPackage, Store origin) {
+            if (recordedPackage.isEmpty() || allowDowngrade || (origin != Store.GALAXY && origin != Store.TENCENT)) {
+                return this;
+            }
+            return forStorePackage(recordedPackage, origin);
+        }
         static Release fromApkMirror(String id, String url, long size) throws IOException {
             if (!listed(id) || !ApkMirror.allowed(url)) throw new IOException("APKMirror 下载地址无效");
             return new Release("", url, "", size, -1).forStorePackage(id, Store.APKMIRROR);

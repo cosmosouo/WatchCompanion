@@ -51,7 +51,7 @@ final class InstallerSheet {
             modeCard.addView(radio, CompanionUi.MATCH, CompanionUi.WRAP);
             LinearLayout meta = u.row();
             modeCard.addView(meta, CompanionUi.MATCH, CompanionUi.WRAP);
-            u.weight(meta, u.type(u.tr(mode.summaryZh), 12, u.muted, 400));
+            u.weight(meta, u.controls.description(u.tr(mode.summaryZh), 12));
             u.gap(meta, DesignTokens.SPACE_2);
             boolean ready = "可用".equals(status) || "已就绪".equals(status) || "已检测到 su".equals(status);
             meta.addView(u.controls.statusPill(u.tr(status), ready ? u.good : u.muted, ready ? u.goodSoft : u.surface),
@@ -88,9 +88,6 @@ final class InstallerSheet {
         }
 
         u.gap(sheet.body, DesignTokens.SPACE_3);
-        String footer = EditionCapabilities.isRootInstallerSupported()
-                ? "静默安装（Shizuku / Dhizuku / Root）均在完成原有包名与发布者签名校验后执行，并支持历史版本回退时的降级安装标志。"
-                : "静默安装（Shizuku / Dhizuku）均在完成原有包名与发布者签名校验后执行，并支持历史版本回退时的降级安装标志。";
-        sheet.body.addView(u.type(u.tr(footer), 12, u.muted, 400));
+        sheet.body.addView(u.type(u.tr("静默安装前会核对应用和发布者签名。需要回退旧版时也可使用静默安装"), 12, u.muted, 400));
     }
 }

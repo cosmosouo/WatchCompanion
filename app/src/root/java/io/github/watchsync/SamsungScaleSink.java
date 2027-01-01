@@ -138,7 +138,7 @@ final class SamsungScaleSink {
                 Object request = request(row);
                 Bundle validation = SyncProvider.call(app, "scale_validate", null, receipt);
                 if (validation == null || !validation.getBoolean("valid") || !owner.equals(HealthSession.samsung(app))
-                        || !enabled() || row.hasComposition() && !options.getBoolean(Config.SCALE_COMPOSITION, true)) return;
+                        || !enabled()) return;
                 Object result = insert.invoke(null, request);
                 if (result != null && Integer.valueOf(1).equals(status.invoke(result))
                         && Integer.valueOf(1).equals(count.invoke(result))) disposition = "inserted";

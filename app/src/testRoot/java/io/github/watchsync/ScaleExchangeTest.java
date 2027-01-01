@@ -30,6 +30,28 @@ public class ScaleExchangeTest {
         return exchange.status().getString("status");
     }
 
+    @Test public void legacyWeightOnlyExportIncludesCompositionUntilDisabled() {
+        var preferences = RuntimeEnvironment.getApplication().getSharedPreferences("scale-test", 0);
+        exchange = new ScaleExchange(preferences, () -> {}, () -> {});
+        exchange.updateSession(true, XIAOMI, REGISTRY, false);
+        exchange.updateSession(false, SAMSUNG, null, false);
+        Bundle batch = exchange.sourceOptions(XIAOMI, REGISTRY);
+        assertEquals(ScaleExchange.WEIGHT | ScaleExchange.COMPOSITION, batch.getInt("mask"));
+        batch.putString("registry", REGISTRY);
+        batch.putString("session", XIAOMI);
+        var sample = ScaleSample.create("test", System.currentTimeMillis() / 1000, 0, 70, 20, 14, 30);
+        batch.putParcelableArrayList("page", new ArrayList<>(List.of(ScaleExchange.encode(sample))));
+        exchange.offer(batch);
+        Bundle packet = exchange.pending(SAMSUNG);
+        packet.putString("session", SAMSUNG);
+        assertEquals(sample, ScaleExchange.decode(packet));
+        assertTrue(exchange.valid(packet));
+        assertTrue(exchange.configure(0, false, true));
+        assertFalse(exchange.valid(packet));
+        assertTrue(exchange.pending(SAMSUNG).isEmpty());
+        assertEquals(0, new ScaleExchange(preferences, () -> {}, () -> {}).mask());
+    }
+
     @Test public void recognizesS200OnlyForVerifiedSessionsAndDropsOldWarnings() {
         exchange.updateSession(false, SAMSUNG, null, false);
         for (String reason : List.of("scale_inactive", "scale_not_owner", "scale_invalid_id", "scale_model_unknown")) {

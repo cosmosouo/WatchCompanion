@@ -14,6 +14,7 @@ public class ObservedRefreshTest {
 
     private static final class Worker extends ScheduledThreadPoolExecutor {
         final ArrayDeque<Runnable> ready = new ArrayDeque<>();
+        Runnable fallback;
         long delayMillis;
 
         Worker() {
@@ -24,6 +25,7 @@ public class ObservedRefreshTest {
         @Override public void execute(Runnable action) { ready.add(action); }
 
         @Override public ScheduledFuture<?> schedule(Runnable action, long delay, TimeUnit unit) {
+            fallback = action;
             delayMillis = unit.toMillis(delay);
             return super.schedule(action, 1, TimeUnit.DAYS);
         }
@@ -47,6 +49,42 @@ public class ObservedRefreshTest {
         assertEquals(1, worker.ready.size());
         worker.ready.remove().run();
         assertEquals(2, callbacks.size());
+        assertEquals(1, worker.getQueue().size());
+    }
+
+    @Test public void disabledHealthKeepsItsLongIntervalEvenWhenRegistrationFails() {
+        var enabled = new java.util.concurrent.atomic.AtomicBoolean(false);
+        var denied = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var refresh = new ObservedRefresh(worker, callback -> {
+            if (denied.get()) throw new SecurityException();
+        }, () -> enabled.get() ? 20_000 : 120_000, enabled::get);
+        refresh.request();
+        worker.ready.remove().run();
+        assertEquals(120_000, worker.delayMillis);
+        enabled.set(true);
+        refresh.request();
+        worker.ready.remove().run();
+        assertEquals(5_000, worker.delayMillis);
+        denied.set(false);
+        refresh.request();
+        worker.ready.remove().run();
+        assertEquals(20_000, worker.delayMillis);
+        assertEquals(1, worker.getQueue().size());
+    }
+
+    @Test public void eventQueuedBehindDueTimerOnlyRefreshesOnce() {
+        var callbacks = new ArrayDeque<Runnable>();
+        var passes = new java.util.concurrent.atomic.AtomicInteger();
+        var refresh = new ObservedRefresh(worker, callbacks::add, () -> {
+            passes.incrementAndGet();
+            return 20_000;
+        });
+        refresh.request();
+        worker.ready.remove().run();
+        callbacks.getFirst().run();
+        worker.fallback.run();
+        worker.ready.remove().run();
+        assertEquals(2, passes.get());
         assertEquals(1, worker.getQueue().size());
     }
 

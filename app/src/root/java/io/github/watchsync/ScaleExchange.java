@@ -14,6 +14,7 @@ import java.util.concurrent.ThreadLocalRandom;
 final class ScaleExchange {
     static final int WEIGHT = 1;
     static final int COMPOSITION = 2;
+    static final int ALL = WEIGHT | COMPOSITION;
     static final int PAGE_SIZE = 16;
     static final int MAX_RECORDS = 256;
     static final long HISTORY_SECONDS = 30 * 86_400L;
@@ -44,12 +45,17 @@ final class ScaleExchange {
         this.preferences = preferences;
         this.session = new HealthSession(preferences, "scale_approved_pair");
         this.enabledMask = preferences.getInt(MASK, 0);
+        // Older installs could have scale export enabled with composition switched off.
+        if (enabledMask == WEIGHT) {
+            enabledMask = ALL;
+            preferences.edit().putInt(MASK, ALL).apply();
+        }
         this.wakeSource = wakeSource;
         this.wakeTarget = wakeTarget;
     }
 
     synchronized boolean configure(int selected, boolean authorize, boolean revoke) {
-        int mask = (selected & WEIGHT) == 0 ? 0 : selected & (WEIGHT | COMPOSITION);
+        int mask = (selected & WEIGHT) == 0 ? 0 : selected & ALL;
         if (mask == mask() && !authorize && !revoke) return true;
         var edit = preferences.edit().putInt(MASK, mask);
         if (authorize || revoke) session.editApproval(edit, authorize && !revoke);

@@ -24,6 +24,7 @@ import java.net.URL;
 import java.security.MessageDigest;
 import java.security.cert.Certificate;
 import java.util.Arrays;
+import java.util.concurrent.CancellationException;
 import javax.net.ssl.HttpsURLConnection;
 import static org.junit.Assert.*;
 
@@ -33,6 +34,11 @@ public class CatalogInstallTest {
     private static final byte[] BYTES = {1, 3, 7};
     @Implements(value=Catalog.class, isInAndroidSdk=false)
     public static class Store {
+        @Implementation protected static HttpsURLConnection openRange(String url, Catalog.Store store, long start,
+                                                                       java.util.Map<String, String> headers) throws IOException {
+            assertEquals(0, start);
+            return open(url);
+        }
         @Implementation protected static String post(String url, String type, String body, int limit) throws Exception {
             assertEquals(TencentStore.DETAIL, url);
             String pkg = new JSONObject(body).getString("packagename");
@@ -67,6 +73,77 @@ public class CatalogInstallTest {
         ShadowSigningInfo signing = Shadow.extract(p.signingInfo); signing.setSignatures(new Signature[]{signer});
         Archive.candidate = p; return signing;
     }
+    @Test public void resumedFirstInstallKeepsOnlyTheOriginalStorePackageBinding() throws Exception {
+        Apps apps = new Apps(RuntimeEnvironment.getApplication());
+        Transfers transfers = new Transfers(apps);
+        NetworkMonitor monitor = new NetworkMonitor(apps.context);
+        monitor.setOnlyUnmeteredEnabled(true);
+        String id = Catalog.HEALTH_SERVICE;
+        archive(id, new Signature(new byte[]{1, 2}));
+        Catalog.Release release = Catalog.check(apps.context, id, "", Catalog.Store.TENCENT, -1);
+        Transfers.Progress ignore = (done, total) -> {};
+        try {
+            NetworkMonitor.testMeteredOverride = true;
+            assertThrows(Transfers.PausedOnMeteredException.class,
+                    () -> transfers.download(id, release, "test", monitor, ignore));
+            NetworkMonitor.testMeteredOverride = false;
+            Transfers reopened = new Transfers(new Apps(apps.context));
+            reopened.resume(reopened.paused(), monitor, ignore);
+            assertNull(reopened.paused());
+            assertArrayEquals(BYTES, java.nio.file.Files.readAllBytes(reopened.pending().toPath()));
+            assertEquals(id, apps.prefs.getString("ready.id", ""));
+            assertEquals(Apps.signatures(Archive.candidate, false).iterator().next(), apps.prefs.getString("storeSigner." + id, ""));
+            assertEquals(1, ApkProvider.directory(apps.context).listFiles().length);
+            reopened.discard();
+
+            // A label alone cannot qualify a custom URL as a store download.
+            String other = Catalog.SMART_SWITCH;
+            archive(other, new Signature(new byte[]{3, 4}));
+            Catalog.Release custom = new Catalog.Release("2", "https://cdn.example.org/" + other + ".apk", "", BYTES.length, 2);
+            NetworkMonitor.testMeteredOverride = true;
+            assertThrows(Transfers.PausedOnMeteredException.class,
+                    () -> transfers.download(other, custom, Catalog.Store.TENCENT.label, monitor, ignore));
+            NetworkMonitor.testMeteredOverride = false;
+            assertThrows(IOException.class, () -> transfers.resume(transfers.paused(), monitor, ignore));
+            assertFalse(apps.prefs.contains("storeSigner." + other));
+            assertNull(transfers.pending());
+        } finally {
+            NetworkMonitor.testMeteredOverride = null;
+        }
+    }
+
+    @Test public void cancellingAfterVerificationKeepsTheCompletePausedFile() throws Exception {
+        Apps apps = new Apps(RuntimeEnvironment.getApplication());
+        Transfers transfers = new Transfers(apps);
+        NetworkMonitor monitor = new NetworkMonitor(apps.context);
+        monitor.setOnlyUnmeteredEnabled(true);
+        String id = Catalog.HEALTH_SERVICE;
+        archive(id, new Signature(new byte[]{1, 2}));
+        Catalog.Release release = Catalog.check(apps.context, id, "", Catalog.Store.TENCENT, -1);
+        try {
+            NetworkMonitor.testMeteredOverride = true;
+            Transfers.PausedDownload empty = assertThrows(Transfers.PausedOnMeteredException.class,
+                    () -> transfers.download(id, release, "test", monitor, (done, total) -> {})).paused;
+            File part = new File(ApkProvider.directory(apps.context), empty.fileName);
+            java.nio.file.Files.write(part.toPath(), BYTES);
+            Transfers.PausedDownload complete = transfers.paused();
+            assertEquals(BYTES.length, complete.done);
+            NetworkMonitor.testMeteredOverride = false;
+            int[] checks = {0};
+            assertThrows(CancellationException.class, () -> transfers.resume(complete, monitor, (done, total) -> {
+                if (++checks[0] == 2) throw new CancellationException();
+            }));
+            assertNull(transfers.pending());
+            assertEquals(BYTES.length, transfers.paused().done);
+            transfers.resume(transfers.paused(), monitor, (done, total) -> {});
+            assertNull(transfers.paused());
+            assertFalse(apps.prefs.contains("paused.resumeStart"));
+            assertArrayEquals(BYTES, java.nio.file.Files.readAllBytes(transfers.pending().toPath()));
+        } finally {
+            NetworkMonitor.testMeteredOverride = null;
+        }
+    }
+
     @Test public void officialFirstDownloadBindsEachNewPackageToItsSigner() throws Exception {
         Apps apps = new Apps(RuntimeEnvironment.getApplication()); Transfers transfers = new Transfers(apps);
         File file = new File(apps.context.getCacheDir(), "import.apk");

@@ -269,7 +269,7 @@ final class KeepAliveEngine {
                                              SharedPreferences prefs, int userId) throws Exception {
         List<String> targets = targetPackages(apps, true);
         if (targets.isEmpty()) {
-            return "未检测到已安装的配对组件，请先在应用更新页安装配套应用。";
+            return "未检测到已安装的配对组件，请先在首页安装配套应用。";
         }
         ensureRootAvailable(runner);
         StringBuilder report = new StringBuilder();

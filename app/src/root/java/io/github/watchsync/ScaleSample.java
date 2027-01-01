@@ -27,8 +27,6 @@ record ScaleSample(String id, long time, int offset, double weight, Double bodyF
 
     ScaleSample weightOnly() { return new ScaleSample(id, time, offset, weight, null, null, null); }
 
-    boolean hasComposition() { return bodyFat != null || fatMass != null || skeletalMuscle != null; }
-
     static String receiptId(String source, long time) {
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest((source + "\n" + time).getBytes(StandardCharsets.UTF_8));

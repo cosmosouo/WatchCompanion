@@ -28,7 +28,13 @@ public class HealthExchangeTest {
         assertTrue(exchange.configure(selected, true, false));
         exchange.updateSession(true, SOURCE);
         exchange.updateSession(false, DESTINATION);
+        submitHeartRate(exchange, missing);
+        return exchange;
+    }
+
+    private void submitHeartRate(HealthExchange exchange, int missing) {
         Bundle packet = exchange.sourceRequest(SOURCE);
+        assertTrue(packet.containsKey("generation"));
         long time = packet.getLong("now") - 20;
         packet.putString("session", SOURCE);
         packet.putInt("cursor", 0);
@@ -39,7 +45,6 @@ public class HealthExchangeTest {
         packet.putBoolean("success", true);
         packet.putInt("incompleteMask", missing);
         assertTrue(exchange.sourceFinished(packet));
-        return exchange;
     }
 
     private void finishPage(HealthExchange exchange) {
@@ -241,6 +246,71 @@ public class HealthExchangeTest {
         assertFalse(exchange.status().getBoolean("sourcePartial"));
     }
 
+    @Test public void missingPageFieldsDoNotMatchTheFirstWrite() {
+        HealthExchange exchange = exchange(false);
+        Bundle page = exchange.pending(DESTINATION);
+        page.putString("session", DESTINATION);
+        assertFalse(exchange.validate(null));
+        for (String key : List.of("generation", "cursor", "attempt", "session")) {
+            Bundle incomplete = new Bundle(page);
+            incomplete.remove(key);
+            assertFalse(key, exchange.validate(incomplete));
+            exchange.acknowledge(incomplete);
+            assertTrue(exchange.validate(page));
+        }
+    }
+
+    @Test public void disablingAndReauthorizingRequiresFreshSessionsAndFreshData() {
+        HealthExchange exchange = exchange(false);
+        Bundle previous = exchange.pending(DESTINATION);
+        previous.putString("session", DESTINATION);
+        assertTrue(exchange.configure(0, false, true));
+        assertFalse(exchange.validate(previous));
+        assertTrue(exchange.pending(DESTINATION).isEmpty());
+        assertTrue(exchange.configure(Metric.HEART_RATE.bit(), true, false));
+        exchange.updateSession(true, SOURCE);
+        assertTrue(exchange.sourceRequest(SOURCE).isEmpty());
+        exchange.updateSession(false, DESTINATION);
+        submitHeartRate(exchange, 0);
+        assertFalse(exchange.validate(previous));
+        finishPage(exchange);
+        assertEquals(1, exchange.status().getInt("written"));
+    }
+
+    @Test public void expiredSourceInvalidatesPendingWritesEvenWhenTargetIsCurrent() {
+        HealthExchange exchange = exchange(false);
+        Bundle old = exchange.pending(DESTINATION);
+        old.putString("session", DESTINATION);
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(HealthSession.LEASE - 1));
+        exchange.updateSession(false, DESTINATION);
+        assertTrue(exchange.validate(old));
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1));
+        assertFalse(exchange.validate(old));
+        exchange.updateSession(true, SOURCE);
+        assertTrue(exchange.pending(DESTINATION).isEmpty());
+        submitHeartRate(exchange, 0);
+        assertFalse(exchange.validate(old));
+        finishPage(exchange);
+    }
+
+    @Test public void restartedProviderRechecksThePairAndDiscardsPreviousData() {
+        HealthExchange exchange = exchange(false);
+        Bundle pending = exchange.pending(DESTINATION);
+        pending.putString("session", DESTINATION);
+        assertTrue(exchange.validate(pending));
+        var prefs = RuntimeEnvironment.getApplication().getSharedPreferences("health-test", 0);
+        var restored = new HealthExchange(prefs, () -> {}, () -> {});
+        restored.updateSession(false, DESTINATION);
+        assertTrue(restored.pending(DESTINATION).isEmpty());
+        restored.updateSession(true, "3".repeat(64));
+        assertEquals("account_changed", restored.status().getString("status"));
+        restored.updateSession(true, SOURCE);
+        submitHeartRate(restored, 0);
+        assertFalse(restored.validate(pending));
+        finishPage(restored);
+        assertEquals(1, restored.status().getInt("written"));
+    }
+
     @Test public void retryCanRecoverWithoutReportingPermanentFailure() {
         HealthExchange exchange = exchange(false);
         Bundle first = exchange.pending(DESTINATION);
@@ -251,6 +321,14 @@ public class HealthExchangeTest {
         assertEquals(0, exchange.status().getInt("failed"));
         Bundle retry = exchange.pending(DESTINATION);
         retry.putString("session", DESTINATION);
+        assertEquals(first.getInt("cursor"), retry.getInt("cursor"));
+        assertEquals(first.getLong("generation"), retry.getLong("generation"));
+        assertFalse(exchange.validate(first));
+        first.putBoolean("success", true);
+        first.putInt("written", 1);
+        exchange.acknowledge(first);
+        assertEquals(0, exchange.status().getInt("written"));
+        assertTrue(exchange.validate(retry));
         retry.putBoolean("success", true);
         retry.putInt("written", 1);
         exchange.acknowledge(retry);

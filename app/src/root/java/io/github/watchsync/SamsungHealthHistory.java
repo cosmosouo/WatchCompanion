@@ -85,7 +85,11 @@ final class SamsungHealthHistory implements Application.ActivityLifecycleCallbac
             adapter.observeRequests();
             adapter.refresh(2);
         });
-        adapter.worker.scheduleWithFixedDelay(() -> adapter.refresh(0), 15, 20, TimeUnit.SECONDS);
+        adapter.worker.scheduleWithFixedDelay(() -> {
+            if (!adapter.active()) return;
+            adapter.observeRequests();
+            adapter.refresh(0);
+        }, 15, 20, TimeUnit.SECONDS);
     }
 
     private static void installChangeHooks(WatchModule module, ClassLoader loader, SamsungHealthHistory adapter) {

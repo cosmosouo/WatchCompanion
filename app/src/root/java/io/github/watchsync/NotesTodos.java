@@ -81,10 +81,10 @@ final class NotesTodos {
             Bundle request = code == WRITE ? data.readBundle(Bundle.class.getClassLoader()) : null;
             data.enforceNoDataAvail();
             var pending = worker.submit(() -> {
-                if (!Config.enabled(settings, Config.TODOS, false)) return null;
+                if (!Config.SyncCategory.NOTIFICATIONS.enabled(settings)) return null;
                 if (code == READ) return cursor < 0 ? null : page(cursor);
                 if (code == VERIFY) return cursor <= 0 ? null : verifySource(cursor);
-                if (!Config.enabled(settings, Config.TODO_WRITES, false) || request == null) return null;
+                if (request == null) return null;
                 return write(request);
             });
             Bundle result;
@@ -104,24 +104,24 @@ final class NotesTodos {
     void start(WatchModule module) {
         resolver.registerContentObserver(ROWS, true, ClockBridge.observe(() ->
             worker.execute(() -> {
-                if (Config.enabled(settings, Config.TODOS, false)) {
+                if (Config.SyncCategory.NOTIFICATIONS.enabled(settings)) {
                     call("todo_changed", null);
                 }
             })));
         module.keepPreferenceListener(settings, (options, key) -> {
-            if (Config.TODOS.equals(key) || Config.SyncCategory.NOTIFICATIONS.key.equals(key)) {
+            if (Config.SyncCategory.NOTIFICATIONS.key.equals(key)) {
                 worker.execute(this::publish);
             }
         });
         worker.execute(this::publish);
         worker.scheduleWithFixedDelay(() -> {
-            if (Config.enabled(settings, Config.TODOS, false) || watchUid >= 0 || unregisterPending) publish();
+            if (Config.SyncCategory.NOTIFICATIONS.enabled(settings) || watchUid >= 0 || unregisterPending) publish();
         }, 45, 45, TimeUnit.SECONDS);
     }
 
     private void publish() {
         Bundle registration = new Bundle();
-        boolean enabled = Config.enabled(settings, Config.TODOS, false);
+        boolean enabled = Config.SyncCategory.NOTIFICATIONS.enabled(settings);
         registration.putBinder("notes", enabled ? endpoint : null);
         Bundle response = call("todo_register", registration);
         unregisterPending = !enabled && response == null;
